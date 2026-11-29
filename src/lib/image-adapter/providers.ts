@@ -30,6 +30,11 @@ export interface ImageProvider {
      *  (onlyQualities 优先)。注意 normQuality 把 auto/standard/缺省归一成 low ——
      *  "所有 medium 请求" = 客户显式传 quality=medium 的请求。 */
     onlyQualities?: ReadonlyArray<'low' | 'medium' | 'high'>;
+    /** 计费档下限:归一后的档位低于它时按它计费 + 回显(发给上游的 quality 不变)。目前只有 'medium':
+     *  low / auto / 缺省 / standard 一律按 medium 收。给「上游一口价、档位不兑现」的线用 —— 按 low 的官方 token
+     *  合成账单会低于上游单张成本(codexvipc:operator 2026-11-29 拍板 low 按 medium 起收、不传默认 medium)。
+     *  缺省 = 不设下限(auto / 缺省按 low)。 */
+    minBillQuality?: 'medium';
     /** true = 该上游【未验证/不支持】`background:"transparent"` → 带此参数的请求直接 503 让
      *  new-api failover 到支持透明的渠道(调上游之前拒,不花钱)。动机(2026-08-26 客户实测):
      *  不支持的上游会 200 返回【画进像素里的假棋盘格】(rgb24 无 alpha),客户拿到废图还被计费,
@@ -158,6 +163,24 @@ export const IMAGE_PROVIDERS: Record<string, ImageProvider> = {
         baseUrl: 'https://subdirect.aicodexvip.top',
         brand: /\b(?:aicodexvip|aicodex|codexvip|adobe2api)\b/gi,
         noTransparentBackground: true, // 未验证真出 alpha(2026-08-26),验证通过再翻
+    },
+    // codexvipc:subdirect.aicodexvip.top 的【ChatGPT 网页逆向】线(= ch239「image 2 逆向」同一上游同一把 key,该渠道直连、
+    // 按次固定价卖 `-c` 别名)。本 provider 给「image 逆向 大客户专属」组用:客户叫官方名 gpt-image-2,适配器合成官方 usage
+    // → new-api 按 token 计费(operator 2026-11-29 拍板)。与上面的 codexvip(同主机早期的 Adobe 线,另一把 key)不是一条线。
+    // 2026-11-29 实测 20 发全 200(22–41s):
+    //  - 图源是 ChatGPT 网页出的 ~1.5MP 原图(响应里 c2pa.source_width 1254),网关缩放到请求尺寸再用测试证书重签
+    //    (signer「C2PA Test Signing Cert」,父清单 OpenAI OpCo)→ 1024² ~ 3840×2160 尺寸全如实,但 2K / 4K 是放大件;
+    //  - quality 不兑现:low / high 同延迟(25s / 24s)同体积,上游 usage 恒 ~200(4K 385)→ 丢弃自算。openAllTiers 三档全收;
+    //    low 的官方 token(1024² 196)合成价低于上游单张成本 → minBillQuality:low / auto / 缺省按 medium 计费 + 回显,medium / high 按请求档;
+    //  - size 缺省 / auto 按 prompt 选画幅(「vertical」→ 1024×1536)→ 原样透传,按返回图实际尺寸计费;1000×1000 之类非法尺寸
+    //    上游不拒 → 入口校验靠 /v1 代理;
+    //  - n=2 原生返 2 张(适配器照旧扇出单张,不依赖);透明真 RGBA(colortype 6)→ 不设 noTransparentBackground,交付前 alpha 校验兜底;
+    //  - 默认返 b64_json;edits multipart 通,但 mask 不生效(整图重绘,2026-11-27 客户矩阵复测)—— 2.0 适配器无 mask 让路开关,原样透传。
+    codexvipc: {
+        baseUrl: 'https://subdirect.aicodexvip.top',
+        brand: /\b(?:aicodexvip|aicodex|codexvip|subdirect|chatgpt2api|adobe2api)\b/gi,
+        openAllTiers: true,
+        minBillQuality: 'medium',
     },
     // wetoken(us-la.we-token.cc)= ch153 那条 US 线上游;wetokenasia(asian-acc.we-token.cc)= ch83 上游。
     // 两条都是 adobe Firefly 转售,直连按【面积刻度】超收(非标准尺寸 +5~229%,客户对不上官方计算器)。

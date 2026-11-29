@@ -4678,3 +4678,90 @@ describe('monkeycoding provider(Go 网关重编码剥 C2PA;2.0 高档非真 high
         expect(await r2.text()).not.toMatch(/monkey|cloudflare/i);
     });
 });
+
+describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户专属」组按 token 计费;档位不兑现但 operator 全接)', () => {
+    const URL_C = 'http://portal.test/image-adapter/codexvipc/v1/images/generations';
+    const gen = (body: Record<string, unknown>) =>
+        handleAdapterImage(
+            jsonReq(URL_C, { model: 'gpt-image-2', prompt: 'x', size: '1024x1024', ...body }),
+            'generations',
+            'codexvipc',
+        );
+
+    it('registry:subdirect.aicodexvip.top、openAllTiers、无 sizes/upstreamQuality/onlyQualities/upstreamModel、透明不拒;brand 抹上游名', () => {
+        const p = IMAGE_PROVIDERS.codexvipc;
+        expect(p.baseUrl).toBe('https://subdirect.aicodexvip.top');
+        expect(p.openAllTiers).toBe(true);
+        expect(p.sizes).toBeUndefined();
+        expect(p.upstreamQuality).toBeUndefined();
+        expect(p.onlyQualities).toBeUndefined();
+        expect(p.upstreamModel).toBeUndefined();
+        expect(p.noTransparentBackground).toBeUndefined();
+        expect(p.minBillQuality).toBe('medium');
+        expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
+    });
+
+    it('medium / high 按请求档计费;low / auto / 缺省按 medium 计费 + 回显(minBillQuality),发给上游的 quality 不变', async () => {
+        for (const [size, q, billed] of [
+            ['1024x1024', 'medium', 'medium'],
+            ['1024x1024', 'high', 'high'],
+            ['3840x2160', 'high', 'high'],
+            ['1024x1024', 'low', 'medium'],
+            ['1024x1024', 'auto', 'medium'],
+            ['1536x1024', undefined, 'medium'],
+        ] as const) {
+            fetchMock.mockReset();
+            okUpstream();
+            const res = await gen({ size, ...(q ? { quality: q } : {}) });
+            expect(res.status).toBe(200);
+            const [url, init] = fetchMock.mock.calls[0];
+            expect(url).toBe('https://subdirect.aicodexvip.top/v1/images/generations');
+            const sent = JSON.parse(init.body as string);
+            expect(sent.model).toBe('gpt-image-2');
+            if (q === 'medium' || q === 'high') expect(sent.quality).toBe(q);
+            const [w, h] = size.split('x').map(Number);
+            const body = await res.json();
+            expect(body.quality).toBe(billed);
+            expect(body.size).toBe(size);
+            expect(body.usage.output_tokens).toBe(officialOutputTokens(w, h, billed));
+        }
+    });
+
+    it('别的 provider 不受影响:monkeycoding 的 low / 缺省仍按 low 计费', async () => {
+        okUpstream();
+        const res = await handleAdapterImage(
+            jsonReq('http://portal.test/image-adapter/monkeycoding/v1/images/generations', {
+                model: 'gpt-image-2',
+                prompt: 'x',
+                size: '1024x1024',
+            }),
+            'generations',
+            'monkeycoding',
+        );
+        const body = await res.json();
+        expect(body.quality).toBe('low');
+        expect(body.usage.output_tokens).toBe(196);
+    });
+
+    it('size 缺省 → auto 原样透传,按返回图实际尺寸(上游按 prompt 选 1024×1536)计费 + 回显', async () => {
+        fetchMock.mockImplementation(
+            async () =>
+                new Response(JSON.stringify({ created: 1, data: [{ b64_json: pngB64(1024, 1536) }] }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                }),
+        );
+        const res = await gen({ size: 'auto', quality: 'low' });
+        expect(res.status).toBe(200);
+        const body = await res.json();
+        expect(body.size).toBe('1024x1536');
+        expect(body.usage.output_tokens).toBe(officialOutputTokens(1024, 1536, 'medium'));
+    });
+
+    it('透明请求放行并透传 background=transparent(实测真 RGBA)', async () => {
+        okUpstream();
+        const res = await gen({ background: 'transparent', quality: 'low' });
+        expect(res.status).toBe(200);
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).background).toBe('transparent');
+    });
+});
