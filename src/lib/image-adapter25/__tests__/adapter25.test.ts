@@ -3121,3 +3121,101 @@ describe('gpt-image-2.6 两条线(ztyunjuan26 / wetokenasia26):缺 xhigh/max 用
         expect(((await res.json()) as { usage: { output_tokens: number } }).usage.output_tokens).toBe(3122);
     });
 });
+
+describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大客户专属」组按 token 计费)', () => {
+    const gen = (provider: string, body: Record<string, unknown>) =>
+        handleAdapter25Image(
+            jsonReq(`http://portal.test/image-adapter25/${provider}/v1/images/generations`, {
+                prompt: 'x',
+                size: '1024x1024',
+                ...body,
+            }),
+            'generations',
+            provider,
+        );
+
+    it('registry:同一上游两条线,2.5 / 2.6 各两模型,nativeN,无 qualities/upstreamQuality/sizes/modelMap/noMask/gif;与 2.0 codexvipc 同 baseUrl', () => {
+        for (const [slug, models] of [
+            ['codexvipc25', GPT_IMAGE_25_MODELS],
+            ['codexvipc26', GPT_IMAGE_26_MODELS],
+        ] as const) {
+            const p = IMAGE_PROVIDERS_25[slug];
+            expect(p.baseUrl).toBe('https://subdirect.aicodexvip.top');
+            expect(p.baseUrl).toBe(IMAGE_PROVIDERS.codexvipc.baseUrl);
+            expect(p.models).toEqual(models);
+            expect(p.nativeN).toBe(true);
+            expect(p.qualities).toBeUndefined();
+            expect(p.upstreamQuality).toBeUndefined();
+            expect(p.sizes).toBeUndefined();
+            expect(p.modelMap).toBeUndefined();
+            expect(p.noMask).toBeUndefined();
+            expect(p.gif).toBeUndefined();
+            expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
+        }
+    });
+
+    it('2.5:五档原样透传、按官方档计费(上游恒 ~200 的 usage 丢弃)', async () => {
+        for (const [q, expectTokens] of [
+            ['low', 196],
+            ['medium', 439],
+            ['high', 1756],
+            ['xhigh', 3122],
+            ['max', 7024],
+        ] as const) {
+            fetchMock.mockReset();
+            fetchMock.mockImplementation(
+                async () =>
+                    new Response(
+                        JSON.stringify({
+                            created: 1,
+                            data: [{ b64_json: pngB64(1024, 1024) }],
+                            usage: { input_tokens: 10, output_tokens: 212, total_tokens: 222 },
+                        }),
+                        { status: 200, headers: { 'content-type': 'application/json' } },
+                    ),
+            );
+            const res = await gen('codexvipc25', { model: 'gpt-image-2.5-flare', quality: q });
+            expect(res.status).toBe(200);
+            const [url, init] = fetchMock.mock.calls[0];
+            expect(url).toBe('https://subdirect.aicodexvip.top/v1/images/generations');
+            const sent = JSON.parse(String((init as RequestInit).body));
+            expect(sent.model).toBe('gpt-image-2.5-flare');
+            expect(sent.quality).toBe(q);
+            const body = (await res.json()) as { quality: string; usage: { output_tokens: number } };
+            expect(body.quality).toBe(q);
+            expect(body.usage.output_tokens).toBe(expectTokens);
+        }
+    });
+
+    it('2.5:n=3 原生透传,一次调用拿 3 张,按 3 张计费', async () => {
+        okUpstream([pngB64(1024, 1024), pngB64(1024, 1024), pngB64(1024, 1024)]);
+        const res = await gen('codexvipc25', { model: 'gpt-image-2.5-sunburst', quality: 'low', n: 3 });
+        expect(res.status).toBe(200);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
+        expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)).n).toBe(3);
+        const body = (await res.json()) as { data: unknown[] };
+        expect(body.data).toHaveLength(3);
+    });
+
+    it('2.6:两模型原样透传(high 不改走 sunburst),按 2.6 官方公式计费', async () => {
+        for (const model of GPT_IMAGE_26_MODELS) {
+            fetchMock.mockReset();
+            okUpstream([pngB64(1024, 1024)]);
+            const res = await gen('codexvipc26', { model, quality: 'high' });
+            expect(res.status).toBe(200);
+            const sent = JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body));
+            expect(sent.model).toBe(model);
+            expect(sent.quality).toBe('high');
+            const body = (await res.json()) as { usage: { output_tokens: number } };
+            expect(body.usage.output_tokens).toBe(officialOutputTokens26(1024, 1024, 'high'));
+        }
+    });
+
+    it('模型串线:2.5 渠道收到 2.6 模型(反之亦然)→ 503 让路,不打上游', async () => {
+        const a = await gen('codexvipc25', { model: 'gpt-image-2.6-flare', quality: 'low' });
+        const b = await gen('codexvipc26', { model: 'gpt-image-2.5-flare', quality: 'low' });
+        expect(a.status).toBe(503);
+        expect(b.status).toBe(503);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+});

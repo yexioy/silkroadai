@@ -4678,3 +4678,71 @@ describe('monkeycoding provider(Go 网关重编码剥 C2PA;2.0 高档非真 high
         expect(await r2.text()).not.toMatch(/monkey|cloudflare/i);
     });
 });
+
+describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户专属」组按 token 计费;档位不兑现但 operator 全接)', () => {
+    const URL_C = 'http://portal.test/image-adapter/codexvipc/v1/images/generations';
+    const gen = (body: Record<string, unknown>) =>
+        handleAdapterImage(
+            jsonReq(URL_C, { model: 'gpt-image-2', prompt: 'x', size: '1024x1024', ...body }),
+            'generations',
+            'codexvipc',
+        );
+
+    it('registry:subdirect.aicodexvip.top、openAllTiers、无 sizes/upstreamQuality/onlyQualities/upstreamModel、透明不拒;brand 抹上游名', () => {
+        const p = IMAGE_PROVIDERS.codexvipc;
+        expect(p.baseUrl).toBe('https://subdirect.aicodexvip.top');
+        expect(p.openAllTiers).toBe(true);
+        expect(p.sizes).toBeUndefined();
+        expect(p.upstreamQuality).toBeUndefined();
+        expect(p.onlyQualities).toBeUndefined();
+        expect(p.upstreamModel).toBeUndefined();
+        expect(p.noTransparentBackground).toBeUndefined();
+        expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
+    });
+
+    it('三档 × 任意尺寸全放行,model / quality 原样透传,按请求尺寸与档合成官方账单(上游恒 ~200 的 usage 丢弃)', async () => {
+        for (const [size, q] of [
+            ['1024x1024', 'low'],
+            ['1024x1024', 'medium'],
+            ['1024x1024', 'high'],
+            ['3840x2160', 'high'],
+        ] as const) {
+            fetchMock.mockReset();
+            okUpstream();
+            const res = await gen({ size, quality: q });
+            expect(res.status).toBe(200);
+            const [url, init] = fetchMock.mock.calls[0];
+            expect(url).toBe('https://subdirect.aicodexvip.top/v1/images/generations');
+            const sent = JSON.parse(init.body as string);
+            expect(sent.model).toBe('gpt-image-2');
+            expect(sent.quality).toBe(q);
+            const [w, h] = size.split('x').map(Number);
+            const body = await res.json();
+            expect(body.quality).toBe(q);
+            expect(body.size).toBe(size);
+            expect(body.usage.output_tokens).toBe(officialOutputTokens(w, h, q));
+        }
+    });
+
+    it('size 缺省 → auto 原样透传,按返回图实际尺寸(上游按 prompt 选 1024×1536)计费 + 回显', async () => {
+        fetchMock.mockImplementation(
+            async () =>
+                new Response(JSON.stringify({ created: 1, data: [{ b64_json: pngB64(1024, 1536) }] }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                }),
+        );
+        const res = await gen({ size: 'auto', quality: 'low' });
+        expect(res.status).toBe(200);
+        const body = await res.json();
+        expect(body.size).toBe('1024x1536');
+        expect(body.usage.output_tokens).toBe(officialOutputTokens(1024, 1536, 'low'));
+    });
+
+    it('透明请求放行并透传 background=transparent(实测真 RGBA)', async () => {
+        okUpstream();
+        const res = await gen({ background: 'transparent', quality: 'low' });
+        expect(res.status).toBe(200);
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).background).toBe('transparent');
+    });
+});

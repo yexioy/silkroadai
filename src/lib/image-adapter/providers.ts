@@ -159,6 +159,23 @@ export const IMAGE_PROVIDERS: Record<string, ImageProvider> = {
         brand: /\b(?:aicodexvip|aicodex|codexvip|adobe2api)\b/gi,
         noTransparentBackground: true, // 未验证真出 alpha(2026-08-26),验证通过再翻
     },
+    // codexvipc:subdirect.aicodexvip.top 的【ChatGPT 网页逆向】线(= ch239「image 2 逆向」同一上游同一把 key,该渠道直连、
+    // 按次固定价卖 `-c` 别名)。本 provider 给「image 逆向 大客户专属」组用:客户叫官方名 gpt-image-2,适配器合成官方 usage
+    // → new-api 按 token 计费(operator 2026-11-29 拍板)。与上面的 codexvip(同主机早期的 Adobe 线,另一把 key)不是一条线。
+    // 2026-11-29 实测 20 发全 200(22–41s):
+    //  - 图源是 ChatGPT 网页出的 ~1.5MP 原图(响应里 c2pa.source_width 1254),网关缩放到请求尺寸再用测试证书重签
+    //    (signer「C2PA Test Signing Cert」,父清单 OpenAI OpCo)→ 1024² ~ 3840×2160 尺寸全如实,但 2K / 4K 是放大件;
+    //  - quality 不兑现:low / high 同延迟(25s / 24s)同体积,上游 usage 恒 ~200(4K 385)→ 丢弃自算。openAllTiers 三档全收、
+    //    按客户请求档合成官方账单(同 monkeycoding / llmway 的知情取舍);
+    //  - size 缺省 / auto 按 prompt 选画幅(「vertical」→ 1024×1536)→ 原样透传,按返回图实际尺寸计费;1000×1000 之类非法尺寸
+    //    上游不拒 → 入口校验靠 /v1 代理;
+    //  - n=2 原生返 2 张(适配器照旧扇出单张,不依赖);透明真 RGBA(colortype 6)→ 不设 noTransparentBackground,交付前 alpha 校验兜底;
+    //  - 默认返 b64_json;edits multipart 通,但 mask 不生效(整图重绘,2026-11-27 客户矩阵复测)—— 2.0 适配器无 mask 让路开关,原样透传。
+    codexvipc: {
+        baseUrl: 'https://subdirect.aicodexvip.top',
+        brand: /\b(?:aicodexvip|aicodex|codexvip|subdirect|chatgpt2api|adobe2api)\b/gi,
+        openAllTiers: true,
+    },
     // wetoken(us-la.we-token.cc)= ch153 那条 US 线上游;wetokenasia(asian-acc.we-token.cc)= ch83 上游。
     // 两条都是 adobe Firefly 转售,直连按【面积刻度】超收(非标准尺寸 +5~229%,客户对不上官方计算器)。
     // 2026-08-15 operator 拍板 ch83+ch153 全量走适配器 → openAllTiers 放行所有尺寸、合成官方 usage → 官方

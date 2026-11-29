@@ -415,4 +415,28 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         upstreamTimeoutMs: 300_000,
         gif: { checkSheet: true, transparent: true, localFrames: true, nativeSmallSizes: true, verifyRetries: 1 },
     },
+    // codexvipc25 / codexvipc26:subdirect.aicodexvip.top 的【ChatGPT 网页逆向】线(= ch239「image 2 逆向」同一上游同一把 key)
+    // 的 2.5 / 2.6 两组模型,给「image 逆向 大客户专属」组用:客户叫官方名,适配器合成官方 usage → 按 token 计费
+    // (operator 2026-11-29 拍板;2.0 那条见 @/lib/image-adapter/providers 的 codexvipc)。2026-11-29 实测 20 发全 200(22–61s):
+    //  - 图源是 ChatGPT 网页出的 ~1.5MP 原图(1254² / 1402×1122 / 1672×941),网关缩放到请求尺寸再用测试证书重签
+    //    (signer「C2PA Test Signing Cert」,父清单 OpenAI OpCo)→ 显式尺寸如实(2K / 4K 是放大件);
+    //  - quality 不兑现:low / max / xhigh 同延迟(33s / 31s / 30s)同体积,上游 usage 恒 ~200/张 → 丢弃自算;五档原样透传全收、
+    //    按客户请求档计费(同 monkeycoding25 全量线的知情取舍),不设 qualities / upstreamQuality;
+    //  - n 原生 honor(2.5 flare n=3 返 3 张、2.6 sunburst n=2 返 2 张)→ nativeN;
+    //  - 默认返 b64_json、jpeg / webp 真返;不传 size → 按 prompt 选原生画幅(非 16 倍数,如 1402×1122),按实际尺寸计费;
+    //  - edits multipart 单图 / image[] 多图通(不传 size 回原生画幅 1254² / 1672×941);mask 不生效(整图重绘,2026-11-27 客户矩阵
+    //    复测)但上游不报错 → 不设 noMask(本组没有别的渠道可让路,设了只会变成 503),原样透传;
+    //  - 2.6 GIF:816² 4 帧如实(61s);小尺寸 / 透明 / 改图出 GIF 未测 → 不设 gif,走缺省保守路径。
+    codexvipc25: {
+        baseUrl: 'https://subdirect.aicodexvip.top',
+        brand: /\b(?:aicodexvip|aicodex|codexvip|subdirect|chatgpt2api|adobe2api)\b/gi,
+        models: GPT_IMAGE_25_MODELS,
+        nativeN: true,
+    },
+    codexvipc26: {
+        baseUrl: 'https://subdirect.aicodexvip.top',
+        brand: /\b(?:aicodexvip|aicodex|codexvip|subdirect|chatgpt2api|adobe2api)\b/gi,
+        models: GPT_IMAGE_26_MODELS,
+        nativeN: true,
+    },
 };
