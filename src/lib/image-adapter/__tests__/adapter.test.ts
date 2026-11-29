@@ -4697,31 +4697,50 @@ describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户�
         expect(p.onlyQualities).toBeUndefined();
         expect(p.upstreamModel).toBeUndefined();
         expect(p.noTransparentBackground).toBeUndefined();
+        expect(p.minBillQuality).toBe('medium');
         expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
     });
 
-    it('三档 × 任意尺寸全放行,model / quality 原样透传,按请求尺寸与档合成官方账单(上游恒 ~200 的 usage 丢弃)', async () => {
-        for (const [size, q] of [
-            ['1024x1024', 'low'],
-            ['1024x1024', 'medium'],
-            ['1024x1024', 'high'],
-            ['3840x2160', 'high'],
+    it('medium / high 按请求档计费;low / auto / 缺省按 medium 计费 + 回显(minBillQuality),发给上游的 quality 不变', async () => {
+        for (const [size, q, billed] of [
+            ['1024x1024', 'medium', 'medium'],
+            ['1024x1024', 'high', 'high'],
+            ['3840x2160', 'high', 'high'],
+            ['1024x1024', 'low', 'medium'],
+            ['1024x1024', 'auto', 'medium'],
+            ['1536x1024', undefined, 'medium'],
         ] as const) {
             fetchMock.mockReset();
             okUpstream();
-            const res = await gen({ size, quality: q });
+            const res = await gen({ size, ...(q ? { quality: q } : {}) });
             expect(res.status).toBe(200);
             const [url, init] = fetchMock.mock.calls[0];
             expect(url).toBe('https://subdirect.aicodexvip.top/v1/images/generations');
             const sent = JSON.parse(init.body as string);
             expect(sent.model).toBe('gpt-image-2');
-            expect(sent.quality).toBe(q);
+            if (q === 'medium' || q === 'high') expect(sent.quality).toBe(q);
             const [w, h] = size.split('x').map(Number);
             const body = await res.json();
-            expect(body.quality).toBe(q);
+            expect(body.quality).toBe(billed);
             expect(body.size).toBe(size);
-            expect(body.usage.output_tokens).toBe(officialOutputTokens(w, h, q));
+            expect(body.usage.output_tokens).toBe(officialOutputTokens(w, h, billed));
         }
+    });
+
+    it('别的 provider 不受影响:monkeycoding 的 low / 缺省仍按 low 计费', async () => {
+        okUpstream();
+        const res = await handleAdapterImage(
+            jsonReq('http://portal.test/image-adapter/monkeycoding/v1/images/generations', {
+                model: 'gpt-image-2',
+                prompt: 'x',
+                size: '1024x1024',
+            }),
+            'generations',
+            'monkeycoding',
+        );
+        const body = await res.json();
+        expect(body.quality).toBe('low');
+        expect(body.usage.output_tokens).toBe(196);
     });
 
     it('size 缺省 → auto 原样透传,按返回图实际尺寸(上游按 prompt 选 1024×1536)计费 + 回显', async () => {
@@ -4736,7 +4755,7 @@ describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户�
         expect(res.status).toBe(200);
         const body = await res.json();
         expect(body.size).toBe('1024x1536');
-        expect(body.usage.output_tokens).toBe(officialOutputTokens(1024, 1536, 'low'));
+        expect(body.usage.output_tokens).toBe(officialOutputTokens(1024, 1536, 'medium'));
     });
 
     it('透明请求放行并透传 background=transparent(实测真 RGBA)', async () => {

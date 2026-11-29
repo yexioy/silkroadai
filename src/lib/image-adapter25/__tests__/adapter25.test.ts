@@ -3144,6 +3144,7 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
             expect(p.baseUrl).toBe(IMAGE_PROVIDERS.codexvipc.baseUrl);
             expect(p.models).toEqual(models);
             expect(p.nativeN).toBe(true);
+            expect(p.minBillQuality).toBe('medium');
             expect(p.qualities).toBeUndefined();
             expect(p.upstreamQuality).toBeUndefined();
             expect(p.sizes).toBeUndefined();
@@ -3154,9 +3155,10 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
         }
     });
 
-    it('2.5:五档原样透传、按官方档计费(上游恒 ~200 的 usage 丢弃)', async () => {
+    it('2.5:medium 以上按请求档计费;low / auto 按 medium 计费 + 回显(minBillQuality),发给上游的 quality 不变', async () => {
         for (const [q, expectTokens] of [
-            ['low', 196],
+            ['low', 439],
+            ['auto', 439],
             ['medium', 439],
             ['high', 1756],
             ['xhigh', 3122],
@@ -3182,14 +3184,26 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
             expect(sent.model).toBe('gpt-image-2.5-flare');
             expect(sent.quality).toBe(q);
             const body = (await res.json()) as { quality: string; usage: { output_tokens: number } };
-            expect(body.quality).toBe(q);
+            expect(body.quality).toBe(q === 'low' || q === 'auto' ? 'medium' : q);
             expect(body.usage.output_tokens).toBe(expectTokens);
         }
     });
 
+    it('不传 quality → 按 medium 计费 + 回显(2.5 与 2.6 各一)', async () => {
+        okUpstream([pngB64(1024, 1024)]);
+        const a = await gen('codexvipc25', { model: 'gpt-image-2.5-sunburst' });
+        const ba = (await a.json()) as { quality: string; usage: { output_tokens: number } };
+        expect(ba.quality).toBe('medium');
+        expect(ba.usage.output_tokens).toBe(439);
+        const b = await gen('codexvipc26', { model: 'gpt-image-2.6-flare' });
+        const bb = (await b.json()) as { quality: string; usage: { output_tokens: number } };
+        expect(bb.quality).toBe('medium');
+        expect(bb.usage.output_tokens).toBe(officialOutputTokens26(1024, 1024, 'medium'));
+    });
+
     it('2.5:n=3 原生透传,一次调用拿 3 张,按 3 张计费', async () => {
         okUpstream([pngB64(1024, 1024), pngB64(1024, 1024), pngB64(1024, 1024)]);
-        const res = await gen('codexvipc25', { model: 'gpt-image-2.5-sunburst', quality: 'low', n: 3 });
+        const res = await gen('codexvipc25', { model: 'gpt-image-2.5-sunburst', quality: 'medium', n: 3 });
         expect(res.status).toBe(200);
         expect(fetchMock).toHaveBeenCalledTimes(1);
         expect(JSON.parse(String((fetchMock.mock.calls[0][1] as RequestInit).body)).n).toBe(3);

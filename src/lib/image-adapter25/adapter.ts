@@ -1137,7 +1137,9 @@ export async function handleAdapter25Image(
             gifRetime = taken.retime;
         }
     }
-    const quality = normQuality25(parsed.quality);
+    // minBillQuality:计费 / 回显档的下限(low、auto、缺省 → medium);发给上游的 quality 仍是客户原值
+    const normedQuality = normQuality25(parsed.quality);
+    const quality = provider.minBillQuality && normedQuality === 'low' ? provider.minBillQuality : normedQuality;
     // ---- 上游缺档:只把发给上游的档位换成最近的真档(2.6 xhigh/max → high);quality 留在请求档,回显与计费都按它 ----
     const substitutedQuality = provider.upstreamQuality?.[quality];
     if (substitutedQuality) {
