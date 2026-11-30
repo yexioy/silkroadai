@@ -1079,6 +1079,19 @@ export async function handleAdapter25Image(
         return failover('mask_not_served', `mask edits not served by provider '${providerName}'`, 'unsupported');
     }
 
+    // ---- 输入图总体积超过该上游能及时处理的量(codexvipc:51MB 600s+ 无响应)→ 让路给同组兜底渠道,不打上游 ----
+    if (provider.maxInputBytes) {
+        const inputBytes = parsed.images.reduce((s, i) => s + i.buf.length, 0);
+        if (inputBytes > provider.maxInputBytes) {
+            console.warn('[image-adapter25] input too large for provider', { provider: providerName, inputBytes });
+            return failover(
+                'input_too_large',
+                `input ${inputBytes} bytes not served by provider '${providerName}'`,
+                'unsupported',
+            );
+        }
+    }
+
     // ---- 非法 quality 入口拦截(客户反馈:传 ultra 我们静默按 low 出图 + 计费)----
     // normQuality25 把未知值归一 low 是给 auto/缺省用的;但客户【显式】传了一个非法档位(如 ultra),
     // 应像官方/上游一样明确 400 拒,而不是静默降成 low 出张图还收费。空/缺省不拦(走 auto→low)。

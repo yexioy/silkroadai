@@ -37,6 +37,9 @@ export interface ImageProvider {
     /** true = 上游不按蒙版改图(带 mask 也 200,但整图重绘)→ 带 mask 的 edits 503 让路给同组能做局部重绘的渠道,
      *  不打上游。只在组里【有】兜底渠道时才开,否则只会变成 503。 */
     noMask?: boolean;
+    /** 改图输入图【总字节】上限:超过 → 503 让路给同组兜底渠道,不打上游。给大输入会拖到超时的上游用
+     *  (codexvipc 系 2026-11-30 实测:12MB 44s、17MB 168s、25MB 185s、51MB 600s+ 无响应)。只在组里有兜底渠道时才设。 */
+    maxInputBytes?: number;
     /** true = 该上游【未验证/不支持】`background:"transparent"` → 带此参数的请求直接 503 让
      *  new-api failover 到支持透明的渠道(调上游之前拒,不花钱)。动机(2026-08-26 客户实测):
      *  不支持的上游会 200 返回【画进像素里的假棋盘格】(rgb24 无 alpha),客户拿到废图还被计费,
@@ -185,6 +188,7 @@ export const IMAGE_PROVIDERS: Record<string, ImageProvider> = {
         openAllTiers: true,
         autoBillQuality: 'medium',
         noMask: true,
+        maxInputBytes: 20 * 1024 * 1024,
     },
     // wetoken(us-la.we-token.cc)= ch153 那条 US 线上游;wetokenasia(asian-acc.we-token.cc)= ch83 上游。
     // 两条都是 adobe Firefly 转售,直连按【面积刻度】超收(非标准尺寸 +5~229%,客户对不上官方计算器)。

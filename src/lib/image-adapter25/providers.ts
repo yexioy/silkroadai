@@ -67,6 +67,9 @@ export interface ImageProvider25 {
     autoBillQuality?: 'medium';
     /** true = 上游不支持蒙版改图(带 mask 必失败,或 200 但整图重绘)→ 带 mask 的请求 503 让路,不打上游。 */
     noMask?: boolean;
+    /** 改图输入图【总字节】上限:超过 → 503 让路给同组兜底渠道,不打上游。给大输入会拖到超时的上游用
+     *  (codexvipc 系 2026-11-30 实测:12MB 44s、17MB 168s、25MB 185s、51MB 600s+ 无响应)。只在组里有兜底渠道时才设。 */
+    maxInputBytes?: number;
 }
 
 /** 异步任务形上游的传输描述(2026-10-15 为 suduma 引入)。提交与轮询都带 new-api 透传来的 Authorization。 */
@@ -439,6 +442,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         nativeN: true,
         autoBillQuality: 'medium',
         noMask: true,
+        maxInputBytes: 20 * 1024 * 1024,
     },
     codexvipc26: {
         baseUrl: 'https://subdirect.aicodexvip.top',
@@ -447,6 +451,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         nativeN: true,
         autoBillQuality: 'medium',
         noMask: true,
+        maxInputBytes: 20 * 1024 * 1024,
         // 上游不校验 GIF 拼图预算:1024² 默认 9 帧官方 400(No supported sheet fits),这里照收、交 6 帧(2026-11-30 客户
         // 官方对齐测试 + 本方复测)→ 按官方规则先拦。其余 GIF 能力未逐项验证,不声明。
         gif: { checkSheet: true },

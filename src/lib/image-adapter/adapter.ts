@@ -849,6 +849,19 @@ export async function handleAdapterImage(
         return failover('mask_not_served', `mask edits not served by provider '${providerName}'`, 'unsupported');
     }
 
+    // ---- 输入图总体积超过该上游能及时处理的量(codexvipc:51MB 600s+ 无响应)→ 让路给同组兜底渠道,不打上游 ----
+    if (provider.maxInputBytes) {
+        const inputBytes = parsed.images.reduce((s, i) => s + i.buf.length, 0);
+        if (inputBytes > provider.maxInputBytes) {
+            console.warn('[image-adapter] input too large for provider', { provider: providerName, inputBytes });
+            return failover(
+                'input_too_large',
+                `input ${inputBytes} bytes not served by provider '${providerName}'`,
+                'unsupported',
+            );
+        }
+    }
+
     // ---- 尺寸白名单(调上游之前,不花钱)----
     // 只支持固定尺寸表的上游(providers.ts sizes):表外显式尺寸 / auto / 缺省一律让路,否则上游会静默改尺寸交付
     // (pixellelabs 实测 1536×1024 → 2304×1536),客户拿到的像素与请求对不上。
