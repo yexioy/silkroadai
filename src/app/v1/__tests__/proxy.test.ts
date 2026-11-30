@@ -6553,6 +6553,61 @@ describe('/v1 proxy — gpt-image 官方入参校验第 3 批(2026-09-19,官方 
         ).toBe(200);
     });
 
+    it('background / moderation 非法枚举 → invalid_value;非字符串 → invalid_type', async () => {
+        await expect400(await POST(gen({ background: 'glass' }), ctx('images', 'generations')), {
+            type: 'invalid_request_error',
+            param: 'background',
+            code: 'invalid_value',
+            message: "Invalid value: 'glass'. Supported values are: 'transparent', 'opaque', and 'auto'.",
+        });
+        await expect400(await POST(gen({ moderation: 'strict' }), ctx('images', 'generations')), {
+            type: 'invalid_request_error',
+            param: 'moderation',
+            code: 'invalid_value',
+            message: "Invalid value: 'strict'. Supported values are: 'low' and 'auto'.",
+        });
+        await expect400(await POST(gen({ background: 1 }), ctx('images', 'generations')), {
+            param: 'background',
+            code: 'invalid_type',
+        });
+    });
+
+    it.each([{ background: 'opaque' }, { background: 'AUTO' }, { moderation: 'low' }, { background: '' }])(
+        'background / moderation 合法值 %j → 放行',
+        async (body) => {
+            expect((await POST(gen(body), ctx('images', 'generations'))).status).toBe(200);
+        },
+    );
+
+    it('multipart edits 单张输入图 > 50MB → 400 invalid_image_file,不打上游', async () => {
+        const fd = new FormData();
+        fd.append('model', 'gpt-image-2');
+        fd.append('prompt', 'x');
+        fd.append('size', '1024x1024');
+        fd.append('image', new Blob([new Uint8Array(50 * 1024 * 1024 + 1)], { type: 'image/png' }), 'big.png');
+        const res = await POST(
+            new NextRequest('https://ai.silkroadai.io/v1/images/edits', { method: 'POST', body: fd }),
+            ctx('images', 'edits'),
+        );
+        await expect400(res, { param: 'image', code: 'invalid_image_file' });
+    });
+
+    it('output_compression 越界(200 / -1)→ integer_above_max_value / integer_below_min_value', async () => {
+        await expect400(
+            await POST(gen({ output_format: 'jpeg', output_compression: 200 }), ctx('images', 'generations')),
+            {
+                param: 'output_compression',
+                code: 'integer_above_max_value',
+                message:
+                    "Invalid 'output_compression': integer above maximum value. Expected a value <= 100, but got 200 instead.",
+            },
+        );
+        await expect400(
+            await POST(gen({ output_format: 'jpeg', output_compression: -1 }), ctx('images', 'generations')),
+            { param: 'output_compression', code: 'integer_below_min_value' },
+        );
+    });
+
     it('png + output_compression=100 → 放行', async () => {
         expect((await POST(gen({ output_compression: 100 }), ctx('images', 'generations'))).status).toBe(200);
     });

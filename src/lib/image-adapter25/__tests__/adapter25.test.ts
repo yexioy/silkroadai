@@ -3150,9 +3150,16 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
             expect(p.sizes).toBeUndefined();
             expect(p.modelMap).toBeUndefined();
             expect(p.noMask).toBe(true);
-            expect(p.gif).toBeUndefined();
+            expect(p.gif).toEqual(slug === 'codexvipc26' ? { checkSheet: true } : undefined);
             expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
         }
+    });
+
+    it('2.6 GIF 1024² 默认 9 帧(官方拼图放不下)→ 400,不打上游', async () => {
+        fetchMock.mockClear();
+        const res = await gen('codexvipc26', { model: 'gpt-image-2.6-flare', output_format: 'gif' });
+        expect(res.status).toBe(400);
+        expect(fetchMock).not.toHaveBeenCalled();
     });
 
     it('带 mask 的 edits → 503 upstream_unavailable 让路(上游整图重绘),不打上游;不带 mask 的 edits 照常打上游', async () => {
