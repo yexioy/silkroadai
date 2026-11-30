@@ -34,6 +34,9 @@ export interface ImageProvider {
      *  客户显式传 low / medium / high 一律按所传档计费,不受影响。给「上游一口价、档位不兑现」的线用
      *  (codexvipc:operator 2026-11-30 拍板 auto / 不传按 medium,传 low 就按 low)。缺省 = auto / 不传按 low。 */
     autoBillQuality?: 'medium';
+    /** true = 上游不按蒙版改图(带 mask 也 200,但整图重绘)→ 带 mask 的 edits 503 让路给同组能做局部重绘的渠道,
+     *  不打上游。只在组里【有】兜底渠道时才开,否则只会变成 503。 */
+    noMask?: boolean;
     /** true = 该上游【未验证/不支持】`background:"transparent"` → 带此参数的请求直接 503 让
      *  new-api failover 到支持透明的渠道(调上游之前拒,不花钱)。动机(2026-08-26 客户实测):
      *  不支持的上游会 200 返回【画进像素里的假棋盘格】(rgb24 无 alpha),客户拿到废图还被计费,
@@ -174,12 +177,14 @@ export const IMAGE_PROVIDERS: Record<string, ImageProvider> = {
     //  - size 缺省 / auto 按 prompt 选画幅(「vertical」→ 1024×1536)→ 原样透传,按返回图实际尺寸计费;1000×1000 之类非法尺寸
     //    上游不拒 → 入口校验靠 /v1 代理;
     //  - n=2 原生返 2 张(适配器照旧扇出单张,不依赖);透明真 RGBA(colortype 6)→ 不设 noTransparentBackground,交付前 alpha 校验兜底;
-    //  - 默认返 b64_json;edits multipart 通,但 mask 不生效(整图重绘,2026-11-27 客户矩阵复测)—— 2.0 适配器无 mask 让路开关,原样透传。
+    //  - 默认返 b64_json;edits multipart 通,但 mask 不生效(整图重绘,2026-11-27 / 11-30 客户矩阵 12/12)→ noMask 让路:
+    //    带 mask 的 edits 503 → new-api 换到同组低一级的 ch287(monkeycoding,mask 12/12)(operator 2026-11-30 拍板兜底)。
     codexvipc: {
         baseUrl: 'https://subdirect.aicodexvip.top',
         brand: /\b(?:aicodexvip|aicodex|codexvip|subdirect|chatgpt2api|adobe2api)\b/gi,
         openAllTiers: true,
         autoBillQuality: 'medium',
+        noMask: true,
     },
     // wetoken(us-la.we-token.cc)= ch153 那条 US 线上游;wetokenasia(asian-acc.we-token.cc)= ch83 上游。
     // 两条都是 adobe Firefly 转售,直连按【面积刻度】超收(非标准尺寸 +5~229%,客户对不上官方计算器)。

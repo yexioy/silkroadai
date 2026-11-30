@@ -65,7 +65,7 @@ export interface ImageProvider25 {
      *  客户显式传的档位一律按所传档计费,不受影响(codexvipc25 / 26:operator 2026-11-30 拍板 auto / 不传按 medium,
      *  传 low 就按 low)。缺省 = auto / 不传按 low。 */
     autoBillQuality?: 'medium';
-    /** true = 上游不支持蒙版改图(带 mask 必失败)→ 带 mask 的请求 503 让路,不打上游。 */
+    /** true = 上游不支持蒙版改图(带 mask 必失败,或 200 但整图重绘)→ 带 mask 的请求 503 让路,不打上游。 */
     noMask?: boolean;
 }
 
@@ -429,7 +429,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
     //  - n 原生 honor(2.5 flare n=3 返 3 张、2.6 sunburst n=2 返 2 张)→ nativeN;
     //  - 默认返 b64_json、jpeg / webp 真返;不传 size → 按 prompt 选原生画幅(非 16 倍数,如 1402×1122),按实际尺寸计费;
     //  - edits multipart 单图 / image[] 多图通(不传 size 回原生画幅 1254² / 1672×941);mask 不生效(整图重绘,2026-11-27 客户矩阵
-    //    复测)但上游不报错 → 不设 noMask(本组没有别的渠道可让路,设了只会变成 503),原样透传;
+    //    / 11-30 复测 12/12)→ noMask 让路:带 mask 的 edits 503 → new-api 换到同组低一级的 ch288 / ch336(operator 2026-11-30 拍板兜底);
     //  - 2.6 GIF:816² 4 帧如实(61s);小尺寸 / 透明 / 改图出 GIF 未测 → 不设 gif,走缺省保守路径。
     codexvipc25: {
         baseUrl: 'https://subdirect.aicodexvip.top',
@@ -437,6 +437,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         models: GPT_IMAGE_25_MODELS,
         nativeN: true,
         autoBillQuality: 'medium',
+        noMask: true,
     },
     codexvipc26: {
         baseUrl: 'https://subdirect.aicodexvip.top',
@@ -444,5 +445,6 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         models: GPT_IMAGE_26_MODELS,
         nativeN: true,
         autoBillQuality: 'medium',
+        noMask: true,
     },
 };

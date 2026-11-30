@@ -3134,7 +3134,7 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
             provider,
         );
 
-    it('registry:同一上游两条线,2.5 / 2.6 各两模型,nativeN,无 qualities/upstreamQuality/sizes/modelMap/noMask/gif;与 2.0 codexvipc 同 baseUrl', () => {
+    it('registry:同一上游两条线,2.5 / 2.6 各两模型,nativeN + noMask,无 qualities/upstreamQuality/sizes/modelMap/gif;与 2.0 codexvipc 同 baseUrl', () => {
         for (const [slug, models] of [
             ['codexvipc25', GPT_IMAGE_25_MODELS],
             ['codexvipc26', GPT_IMAGE_26_MODELS],
@@ -3149,9 +3149,42 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
             expect(p.upstreamQuality).toBeUndefined();
             expect(p.sizes).toBeUndefined();
             expect(p.modelMap).toBeUndefined();
-            expect(p.noMask).toBeUndefined();
+            expect(p.noMask).toBe(true);
             expect(p.gif).toBeUndefined();
             expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
+        }
+    });
+
+    it('带 mask 的 edits → 503 upstream_unavailable 让路(上游整图重绘),不打上游;不带 mask 的 edits 照常打上游', async () => {
+        const edit = (provider: string, model: string, withMask: boolean) => {
+            const fd = new FormData();
+            fd.append('model', model);
+            fd.append('prompt', 'edit');
+            fd.append('size', '1024x1024');
+            fd.append('image', new Blob([new Uint8Array(TINY_PNG)], { type: 'image/png' }), 'a.png');
+            if (withMask) fd.append('mask', new Blob([new Uint8Array(TINY_PNG)], { type: 'image/png' }), 'm.png');
+            return handleAdapter25Image(
+                new NextRequest(`http://portal.test/image-adapter25/${provider}/v1/images/edits`, {
+                    method: 'POST',
+                    headers: { authorization: 'Bearer k' },
+                    body: fd,
+                }),
+                'edits',
+                provider,
+            );
+        };
+        for (const [provider, model] of [
+            ['codexvipc25', 'gpt-image-2.5-flare'],
+            ['codexvipc26', 'gpt-image-2.6-sunburst'],
+        ] as const) {
+            fetchMock.mockClear();
+            const res = await edit(provider, model, true);
+            expect(res.status).toBe(503);
+            expect((await res.json()).error.code).toBe('upstream_unavailable');
+            expect(fetchMock).not.toHaveBeenCalled();
+            okUpstream([pngB64(1024, 1024)]);
+            expect((await edit(provider, model, false)).status).toBe(200);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
         }
     });
 
