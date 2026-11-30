@@ -56,6 +56,8 @@ import {
     gifDimensions,
     gifFrameCount,
     gifFrameCountOf,
+    gifNativeProblem,
+    gifNativeUnserved,
     gifSheetDims,
     gifSheetError,
     gifUpstreamDims,
@@ -1142,20 +1144,19 @@ export async function handleAdapter25Image(
                 'unsupported',
             );
         }
-        // 改图只能本地从 9 帧里抽帧:10–16 帧让路给同组原生支持的渠道(yieldEditsFrames;未开的上游在 gpt26ParamError 已 400)
-        if (
-            provider.gif?.yieldEditsFrames &&
-            mode === 'edits' &&
-            !provider.gif.nativeEditsFrames &&
-            (gifFrames ?? 0) > EDITS_GIF_MAX_FRAME_COUNT
-        ) {
-            console.warn('[image-adapter25] gif edits frame_count not served by provider', {
+        // nativeOnly(官k组):GIF 只交上游原件,要靠本地放大缩回 / 抽帧 / 改时长才给得出的 → 让路给同组直连渠道
+        const unserved = provider.gif?.nativeOnly ? gifNativeUnserved(dims, mode === 'edits', parsed.extras) : null;
+        if (unserved) {
+            console.warn('[image-adapter25] gif not served natively by provider', {
                 provider: providerName,
+                mode,
+                size: parsed.size,
                 gifFrames,
+                unserved,
             });
             return failover(
-                'gif_frames_not_served',
-                `gif edits frame_count ${gifFrames} not served by '${providerName}'`,
+                'gif_not_native',
+                `gif request (${unserved}) not served natively by '${providerName}'`,
                 'unsupported',
             );
         }
@@ -1314,16 +1315,41 @@ export async function handleAdapter25Image(
         items = kept;
     }
 
-    if (gifTarget) for (const it of items) it.b64_json = await resizeGifB64(it.b64_json, gifTarget);
-    if (gifRetime) for (const it of items) it.b64_json = await retimeGifB64(it.b64_json, gifRetime);
-    // 上游多给了帧 → 均匀抽回请求帧数,帧时长保持请求值。对所有上游生效(不看 verifyRetries):
-    // 2026-11-19 客户实测 we-token 2.6 线(无 gif 能力声明,帧参数原样透传)忽略 frame_count 恒交 9 帧,
-    // 而 usage 按请求帧数合成 → 交付与计费对不上。
-    else if (gifFrames) {
-        const durationMs = parsed.extras.frame_duration_ms ? Number(parsed.extras.frame_duration_ms) : null;
-        for (const it of items)
-            if (gifFrameCountOf(Buffer.from(it.b64_json, 'base64')) > gifFrames)
-                it.b64_json = await retimeGifB64(it.b64_json, { frames: gifFrames, durationMs });
+    const gifNativeOnly = gifTarget !== null && provider.gif?.nativeOnly === true;
+    if (gifTarget && gifNativeOnly) {
+        // 原件不动:尺寸 / 帧数 / 帧时长与请求不符的不交付,一张都不符 → 让路
+        const expect = {
+            ...gifTarget,
+            frames: gifFrames ?? 0,
+            durationMs: parsed.extras.frame_duration_ms ? Number(parsed.extras.frame_duration_ms) : null,
+        };
+        const problems = items.map((it) => gifNativeProblem(it.b64_json, expect));
+        const kept = items.filter((_, i) => problems[i] === null);
+        if (kept.length < items.length)
+            console.warn('[image-adapter25] gif native verify dropped image(s)', {
+                provider: providerName,
+                mode,
+                problems,
+            });
+        if (kept.length === 0)
+            return failover(
+                'gif_not_native',
+                `upstream gif differs from request: ${problems.join(',')}`,
+                'unsupported',
+            );
+        items = kept;
+    } else if (gifTarget) {
+        for (const it of items) it.b64_json = await resizeGifB64(it.b64_json, gifTarget);
+        if (gifRetime) for (const it of items) it.b64_json = await retimeGifB64(it.b64_json, gifRetime);
+        // 上游多给了帧 → 均匀抽回请求帧数,帧时长保持请求值。对所有上游生效(不看 verifyRetries):
+        // 2026-11-19 客户实测 we-token 2.6 线(无 gif 能力声明,帧参数原样透传)忽略 frame_count 恒交 9 帧,
+        // 而 usage 按请求帧数合成 → 交付与计费对不上。
+        else if (gifFrames) {
+            const durationMs = parsed.extras.frame_duration_ms ? Number(parsed.extras.frame_duration_ms) : null;
+            for (const it of items)
+                if (gifFrameCountOf(Buffer.from(it.b64_json, 'base64')) > gifFrames)
+                    it.b64_json = await retimeGifB64(it.b64_json, { frames: gifFrames, durationMs });
+        }
     }
 
     // ---- 计费尺寸 = 回显 size:优先【返回图实际像素】(防上游静默降级超收;auto 由模型选尺寸,只能按实际);
@@ -1388,7 +1414,7 @@ export async function handleAdapter25Image(
     // background 按交付图实际像素定(2026-11-02 客户:声明 opaque、PNG 却约 1/3 像素全透明)。请求显式 opaque
     // 而图带透明 → 白底压平兑现契约;auto / 缺省 → 如实回显 transparent;请求 transparent 上面已校验 alpha。
     let outBackground: 'opaque' | 'transparent' = wantsTransparent ? 'transparent' : 'opaque';
-    if (!wantsTransparent) {
+    if (!wantsTransparent && !gifNativeOnly) {
         for (const it of items) {
             const r = await resolveOutputBackground(it.b64_json, parsed.extras.background || '');
             it.b64_json = r.b64;

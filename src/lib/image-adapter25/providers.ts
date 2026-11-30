@@ -147,8 +147,8 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         modelMapByQuality: GPT_IMAGE_26_MODEL_MAP_BY_QUALITY,
         upstreamTimeoutMs: WETOKEN_UPSTREAM_TIMEOUT_MS,
         nativeN: true, // 2026-11-06 实测 n=2 真返 2 张不同的图
-        // 只挂在 oai高价官k渠道(ch326):改图 GIF 10–16 帧让路给同组 ch340(2026-11-30 operator 拍板)
-        gif: { yieldEditsFrames: true },
+        // 只挂在 oai高价官k渠道(ch326):GIF 只交带官方签名的原件,要本地改才给得出的让路给同组 ch340(2026-11-30 operator 拍板)
+        gif: { nativeOnly: true },
     },
     // llmway25:llmway.ai 对 gpt-image-2.5 两模型是真 OpenAI 直通(2026-09-13 实测 27/27 带 OpenAI OpCo
     // C2PA、PNG 原始编码单 IDAT 不经重编码;1024² / 1536×1024 / 1024×1536 / 2880² / 3840×2160 全如实、
@@ -336,7 +336,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         upstreamQuality: GPT_IMAGE_26_UPSTREAM_QUALITY,
         modelMapByQuality: GPT_IMAGE_26_MODEL_MAP_BY_QUALITY,
     },
-    // ztyunjuan26k:与 ztyunjuan26 同一上游同一行为,只多一项 —— 改图 GIF 10–16 帧 503 让路(yieldEditsFrames)。
+    // ztyunjuan26k:与 ztyunjuan26 同一上游同一行为,只多一项 —— GIF 只交上游原件,要本地改才给得出的 503 让路(nativeOnly)。
     // 给【oai高价官k渠道】里的渠道用(同组有 ch340 直连兜底);ztyunjuan26 本身还挂在没有兜底的「OAI image 大客户专属」,
     // 那边让路只会把 400 变成 503,所以不直接在 ztyunjuan26 上开。
     ztyunjuan26k: {
@@ -345,7 +345,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         models: GPT_IMAGE_26_MODELS,
         upstreamQuality: GPT_IMAGE_26_UPSTREAM_QUALITY,
         modelMapByQuality: GPT_IMAGE_26_MODEL_MAP_BY_QUALITY,
-        gif: { yieldEditsFrames: true },
+        gif: { nativeOnly: true },
     },
     // sudumagzs25:www.suduma.com 的 `-gzs` 同步变体(2026-10-18 上游新增;同 key sk-21fb…)。与 suduma25(异步任务形)的区别:
     // POST /v1/images/generations 直接等 60–130s 返 OpenAI 同步壳 `{created, data:[{url}]}`,不再提交+轮询 → 走普通同步直转,
