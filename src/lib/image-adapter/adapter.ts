@@ -862,6 +862,22 @@ export async function handleAdapterImage(
         }
     }
 
+    // ---- 显式尺寸超过该上游原生出图像素(codexvipc:~1.57MP 原图放大到 2K / 4K)→ 让路给同组兜底渠道,不打上游 ----
+    if (provider.maxNativePixels && !isAutoSize(parsed.size)) {
+        const reqDims = parseSize(parsed.size);
+        if (reqDims && reqDims.w * reqDims.h > provider.maxNativePixels) {
+            console.warn('[image-adapter] size above provider native pixels', {
+                provider: providerName,
+                size: parsed.size,
+            });
+            return failover(
+                'upscaled_size_not_served',
+                `size ${parsed.size} not served natively by provider '${providerName}'`,
+                'unsupported',
+            );
+        }
+    }
+
     // ---- 尺寸白名单(调上游之前,不花钱)----
     // 只支持固定尺寸表的上游(providers.ts sizes):表外显式尺寸 / auto / 缺省一律让路,否则上游会静默改尺寸交付
     // (pixellelabs 实测 1536×1024 → 2304×1536),客户拿到的像素与请求对不上。

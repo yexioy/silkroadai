@@ -4702,6 +4702,21 @@ describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户�
         expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
     });
 
+    it('显式尺寸超过原生 ~1.57MP(2K / 4K 是放大件)→ 503 让路,不打上游;1.57MP 以内与 auto 照常', async () => {
+        expect(IMAGE_PROVIDERS.codexvipc.maxNativePixels).toBe(1_600_000);
+        for (const size of ['2048x2048', '3840x2160', '1536x1536']) {
+            fetchMock.mockClear();
+            const res = await gen({ model: 'gpt-image-2', prompt: 'x', size });
+            expect(res.status).toBe(503);
+            expect((await res.json()).error.code).toBe('upstream_unavailable');
+            expect(fetchMock).not.toHaveBeenCalled();
+        }
+        for (const size of ['1024x1024', '1536x1024', '1024x1536', 'auto']) {
+            okUpstream();
+            expect((await gen({ model: 'gpt-image-2', prompt: 'x', size })).status).toBe(200);
+        }
+    });
+
     it('改图输入图总体积 > 20MB → 503 让路,不打上游;20MB 以内照常', async () => {
         expect(IMAGE_PROVIDERS.codexvipc.maxInputBytes).toBe(20 * 1024 * 1024);
         const edit = (sizes: number[]) => {
@@ -4764,7 +4779,7 @@ describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户�
         for (const [size, q, billed] of [
             ['1024x1024', 'medium', 'medium'],
             ['1024x1024', 'high', 'high'],
-            ['3840x2160', 'high', 'high'],
+            ['1024x1536', 'high', 'high'],
             ['1024x1024', 'low', 'low'],
             ['1024x1024', 'auto', 'medium'],
             ['1536x1024', undefined, 'medium'],
