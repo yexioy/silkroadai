@@ -3144,7 +3144,7 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
             expect(p.baseUrl).toBe(IMAGE_PROVIDERS.codexvipc.baseUrl);
             expect(p.models).toEqual(models);
             expect(p.nativeN).toBe(true);
-            expect(p.minBillQuality).toBe('medium');
+            expect(p.autoBillQuality).toBe('medium');
             expect(p.qualities).toBeUndefined();
             expect(p.upstreamQuality).toBeUndefined();
             expect(p.sizes).toBeUndefined();
@@ -3155,9 +3155,9 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
         }
     });
 
-    it('2.5:medium 以上按请求档计费;low / auto 按 medium 计费 + 回显(minBillQuality),发给上游的 quality 不变', async () => {
+    it('2.5:显式档位(含 low)按所传档计费 + 回显;auto 按 medium 计费 + 回显(autoBillQuality),发给上游的 quality 不变', async () => {
         for (const [q, expectTokens] of [
-            ['low', 439],
+            ['low', 196],
             ['auto', 439],
             ['medium', 439],
             ['high', 1756],
@@ -3184,7 +3184,7 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
             expect(sent.model).toBe('gpt-image-2.5-flare');
             expect(sent.quality).toBe(q);
             const body = (await res.json()) as { quality: string; usage: { output_tokens: number } };
-            expect(body.quality).toBe(q === 'low' || q === 'auto' ? 'medium' : q);
+            expect(body.quality).toBe(q === 'auto' ? 'medium' : q);
             expect(body.usage.output_tokens).toBe(expectTokens);
         }
     });

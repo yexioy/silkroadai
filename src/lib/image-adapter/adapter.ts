@@ -912,9 +912,12 @@ export async function handleAdapterImage(
         });
     }
     const dims = autoDims ?? (autoSize ? null : parseSize(parsed.size));
-    // minBillQuality:计费 / 回显档的下限(low、auto、缺省 → medium);发给上游的 quality 仍是客户原值
-    const normedQuality = normQuality(parsed.quality);
-    const quality = provider.minBillQuality && normedQuality === 'low' ? provider.minBillQuality : normedQuality;
+    // autoBillQuality:客户没指定档位(auto / 不传)时的计费 + 回显档;显式档位不受影响,发给上游的 quality 仍是客户原值
+    const rawQuality = parsed.quality.trim().toLowerCase();
+    const quality =
+        provider.autoBillQuality && (rawQuality === '' || rawQuality === 'auto')
+            ? provider.autoBillQuality
+            : normQuality(parsed.quality);
     const perImageCt = dims ? officialOutputTokens(dims.w, dims.h, quality) : 0;
     const elongated = dims ? isElongated(dims.w, dims.h) : false;
     //  - provider.onlyQualities(frimodelmedium 等按档收的上游)→ 只看归一后 quality,不看尺寸

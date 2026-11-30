@@ -5,6 +5,7 @@
 import { describe, it, expect } from 'vitest';
 import {
     normalizeEchoQuality,
+    resolveAutoEchoQuality,
     normalizeEchoBackground,
     normalizeEchoOutputFormat,
     sniffImageFormat,
@@ -175,5 +176,27 @@ describe('gptImageLegacyGifSvgError — gpt-image-2 / 2.5 的 gif、svg 输出�
         ['seedream-5.0-pro', 'gif'],
     ])('%s + %s → 放行', (model, fmt) => {
         expect(gptImageLegacyGifSvgError(model, fmt)).toBeNull();
+    });
+});
+
+describe('resolveAutoEchoQuality — 请求未指定档位时以上游(适配器)回的合法档位为准', () => {
+    it('auto / 缺省 + 上游合法枚举 → 用上游档位', () => {
+        expect(resolveAutoEchoQuality('auto', 'medium', true)).toBe('medium');
+        expect(resolveAutoEchoQuality('', 'Medium', true)).toBe('medium');
+        expect(resolveAutoEchoQuality('AUTO', 'low', true)).toBe('low');
+    });
+    it('客户显式传档位 → null(仍按请求值回显,上游回什么都不管)', () => {
+        expect(resolveAutoEchoQuality('low', 'medium', true)).toBeNull();
+        expect(resolveAutoEchoQuality('high', 'low', true)).toBeNull();
+    });
+    it('上游没回 / 回非法值(standard、hd)→ null,由 normalizeEchoQuality 兜底成 low', () => {
+        expect(resolveAutoEchoQuality('auto', undefined, true)).toBeNull();
+        expect(resolveAutoEchoQuality('auto', 'standard', true)).toBeNull();
+        expect(resolveAutoEchoQuality('', 'hd', true)).toBeNull();
+    });
+    it('xhigh / max 只在 tier5 下算合法;非 gpt-image 模型不生效', () => {
+        expect(resolveAutoEchoQuality('auto', 'xhigh', true)).toBeNull();
+        expect(resolveAutoEchoQuality('auto', 'xhigh', true, true)).toBe('xhigh');
+        expect(resolveAutoEchoQuality('auto', 'medium', false)).toBeNull();
     });
 });

@@ -4697,16 +4697,16 @@ describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户�
         expect(p.onlyQualities).toBeUndefined();
         expect(p.upstreamModel).toBeUndefined();
         expect(p.noTransparentBackground).toBeUndefined();
-        expect(p.minBillQuality).toBe('medium');
+        expect(p.autoBillQuality).toBe('medium');
         expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
     });
 
-    it('medium / high 按请求档计费;low / auto / 缺省按 medium 计费 + 回显(minBillQuality),发给上游的 quality 不变', async () => {
+    it('显式档位(含 low)按所传档计费 + 回显;auto / 不传按 medium 计费 + 回显(autoBillQuality),发给上游的 quality 不变', async () => {
         for (const [size, q, billed] of [
             ['1024x1024', 'medium', 'medium'],
             ['1024x1024', 'high', 'high'],
             ['3840x2160', 'high', 'high'],
-            ['1024x1024', 'low', 'medium'],
+            ['1024x1024', 'low', 'low'],
             ['1024x1024', 'auto', 'medium'],
             ['1536x1024', undefined, 'medium'],
         ] as const) {
@@ -4718,7 +4718,7 @@ describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户�
             expect(url).toBe('https://subdirect.aicodexvip.top/v1/images/generations');
             const sent = JSON.parse(init.body as string);
             expect(sent.model).toBe('gpt-image-2');
-            if (q === 'medium' || q === 'high') expect(sent.quality).toBe(q);
+            if (q && q !== 'auto') expect(sent.quality).toBe(q);
             const [w, h] = size.split('x').map(Number);
             const body = await res.json();
             expect(body.quality).toBe(billed);
@@ -4755,7 +4755,7 @@ describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户�
         expect(res.status).toBe(200);
         const body = await res.json();
         expect(body.size).toBe('1024x1536');
-        expect(body.usage.output_tokens).toBe(officialOutputTokens(1024, 1536, 'medium'));
+        expect(body.usage.output_tokens).toBe(officialOutputTokens(1024, 1536, 'low'));
     });
 
     it('透明请求放行并透传 background=transparent(实测真 RGBA)', async () => {
