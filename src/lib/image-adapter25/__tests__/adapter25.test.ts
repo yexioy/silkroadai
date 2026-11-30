@@ -3150,8 +3150,45 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
             expect(p.sizes).toBeUndefined();
             expect(p.modelMap).toBeUndefined();
             expect(p.noMask).toBe(true);
-            expect(p.gif).toBeUndefined();
+            expect(p.gif).toEqual(slug === 'codexvipc26' ? { checkSheet: true } : undefined);
             expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
+        }
+    });
+
+    it('2.6 GIF 1024² 默认 9 帧(官方拼图放不下)→ 400,不打上游', async () => {
+        fetchMock.mockClear();
+        const res = await gen('codexvipc26', { model: 'gpt-image-2.6-flare', output_format: 'gif' });
+        expect(res.status).toBe(400);
+        expect(fetchMock).not.toHaveBeenCalled();
+    });
+
+    it('改图输入图总体积 > 20MB → 503 让路,不打上游', async () => {
+        for (const [provider, model] of [
+            ['codexvipc25', 'gpt-image-2.5-flare'],
+            ['codexvipc26', 'gpt-image-2.6-flare'],
+        ] as const) {
+            expect(IMAGE_PROVIDERS_25[provider].maxInputBytes).toBe(20 * 1024 * 1024);
+            const fd = new FormData();
+            fd.append('model', model);
+            fd.append('prompt', 'edit');
+            fd.append('size', '1024x1024');
+            for (let n = 0; n < 2; n++) {
+                const buf = new Uint8Array(11 * 1024 * 1024);
+                buf.set(TINY_PNG);
+                fd.append('image[]', new Blob([buf], { type: 'image/png' }), `a${n}.png`);
+            }
+            fetchMock.mockClear();
+            const res = await handleAdapter25Image(
+                new NextRequest(`http://portal.test/image-adapter25/${provider}/v1/images/edits`, {
+                    method: 'POST',
+                    headers: { authorization: 'Bearer k' },
+                    body: fd,
+                }),
+                'edits',
+                provider,
+            );
+            expect(res.status).toBe(503);
+            expect(fetchMock).not.toHaveBeenCalled();
         }
     });
 

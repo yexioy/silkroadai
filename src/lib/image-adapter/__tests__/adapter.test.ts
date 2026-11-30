@@ -4702,6 +4702,36 @@ describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户�
         expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
     });
 
+    it('改图输入图总体积 > 20MB → 503 让路,不打上游;20MB 以内照常', async () => {
+        expect(IMAGE_PROVIDERS.codexvipc.maxInputBytes).toBe(20 * 1024 * 1024);
+        const edit = (sizes: number[]) => {
+            const fd = new FormData();
+            fd.append('model', 'gpt-image-2');
+            fd.append('prompt', 'edit it');
+            fd.append('size', '1024x1024');
+            for (const [n, s] of sizes.entries()) {
+                const buf = new Uint8Array(s);
+                buf.set(TINY_PNG);
+                fd.append('image[]', new Blob([buf], { type: 'image/png' }), `a${n}.png`);
+            }
+            return handleAdapterImage(
+                new NextRequest('http://portal.test/image-adapter/codexvipc/v1/images/edits', {
+                    method: 'POST',
+                    headers: { authorization: 'Bearer k' },
+                    body: fd,
+                }),
+                'edits',
+                'codexvipc',
+            );
+        };
+        fetchMock.mockClear();
+        const res = await edit([11 * 1024 * 1024, 11 * 1024 * 1024]);
+        expect(res.status).toBe(503);
+        expect(fetchMock).not.toHaveBeenCalled();
+        okUpstream();
+        expect((await edit([5 * 1024 * 1024, 5 * 1024 * 1024])).status).toBe(200);
+    });
+
     it('带 mask 的 edits → 503 upstream_unavailable 让路(上游整图重绘),不打上游;不带 mask 的 edits 照常打上游', async () => {
         const edit = (withMask: boolean) => {
             const fd = new FormData();

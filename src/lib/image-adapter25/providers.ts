@@ -67,6 +67,9 @@ export interface ImageProvider25 {
     autoBillQuality?: 'medium';
     /** true = 上游不支持蒙版改图(带 mask 必失败,或 200 但整图重绘)→ 带 mask 的请求 503 让路,不打上游。 */
     noMask?: boolean;
+    /** 改图输入图【总字节】上限:超过 → 503 让路给同组兜底渠道,不打上游。给大输入会拖到超时的上游用
+     *  (codexvipc 系 2026-11-30 实测:12MB 44s、17MB 168s、25MB 185s、51MB 600s+ 无响应)。只在组里有兜底渠道时才设。 */
+    maxInputBytes?: number;
 }
 
 /** 异步任务形上游的传输描述(2026-10-15 为 suduma 引入)。提交与轮询都带 new-api 透传来的 Authorization。 */
@@ -430,7 +433,8 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
     //  - 默认返 b64_json、jpeg / webp 真返;不传 size → 按 prompt 选原生画幅(非 16 倍数,如 1402×1122),按实际尺寸计费;
     //  - edits multipart 单图 / image[] 多图通(不传 size 回原生画幅 1254² / 1672×941);mask 不生效(整图重绘,2026-11-27 客户矩阵
     //    / 11-30 复测 12/12)→ noMask 让路:带 mask 的 edits 503 → new-api 换到同组低一级的 ch288 / ch336(operator 2026-11-30 拍板兜底);
-    //  - 2.6 GIF:816² 4 帧如实(61s);小尺寸 / 透明 / 改图出 GIF 未测 → 不设 gif,走缺省保守路径。
+    //  - 2.6 GIF:816² 4 帧 / 默认 9 帧如实;1024² 默认帧上游照收但只交 6 帧 → gif.checkSheet 按官方拼图规则先拦成 400;
+    //    小尺寸 / 透明 / 改图出 GIF 未测 → 其余 gif 能力不声明,走缺省保守路径。
     codexvipc25: {
         baseUrl: 'https://subdirect.aicodexvip.top',
         brand: /\b(?:aicodexvip|aicodex|codexvip|subdirect|chatgpt2api|adobe2api)\b/gi,
@@ -438,6 +442,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         nativeN: true,
         autoBillQuality: 'medium',
         noMask: true,
+        maxInputBytes: 20 * 1024 * 1024,
     },
     codexvipc26: {
         baseUrl: 'https://subdirect.aicodexvip.top',
@@ -446,5 +451,9 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         nativeN: true,
         autoBillQuality: 'medium',
         noMask: true,
+        maxInputBytes: 20 * 1024 * 1024,
+        // 上游不校验 GIF 拼图预算:1024² 默认 9 帧官方 400(No supported sheet fits),这里照收、交 6 帧(2026-11-30 客户
+        // 官方对齐测试 + 本方复测)→ 按官方规则先拦。其余 GIF 能力未逐项验证,不声明。
+        gif: { checkSheet: true },
     },
 };

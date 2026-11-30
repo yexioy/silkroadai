@@ -1826,7 +1826,11 @@ function coerceImageIntFields(obj: JsonRecord): void {
  *  - png(缺省)+ output_compression < 100 → invalid_png_output_compression
  *  有意偏离官方、保留的宽容:response_format(portal 文档化扩展 url / b64_json)、aspect_ratio 与 "16:9" 比例串
  *  (portal 扩展,normalize 后再按官方尺寸约束校验)、size 'AUTO' 大小写不限、quality 空串按缺省。
- *  output_format / background / moderation 的非法值官方文案未实测,本函数不管(strict 模式仍按 Azure 规则)。 */
+ *  2026-11-30(「image 逆向 大客户专属」客户官方对齐测试:这几项官方 400、我方静默出图计费)补:
+ *  - background 不在 transparent / opaque / auto → invalid_value;moderation 不在 low / auto → invalid_value;
+ *  - output_compression 不在 0–100 → integer_above_max_value / integer_below_min_value。
+ *  文案按官方同类枚举 / 整数越界的通用格式写,未用官方 key 逐条实测;取值比较前 trim + 小写(portal 宽容)。
+ *  output_format 的非法值本函数不管(strict 模式仍按 Azure 规则)。 */
 interface GptImageParamInput {
     model: string;
     promptPresent: boolean;
@@ -1839,6 +1843,8 @@ interface GptImageParamInput {
     outputCompression: unknown;
     hasStyle: boolean;
     hasInputFidelity: boolean;
+    background: unknown;
+    moderation: unknown;
     /** gpt-image-2.5 系:quality 官方枚举多 xhigh / max 两档(image-adapter25 QUALITY_GRID_25)。 */
     tier5: boolean;
 }
@@ -1920,6 +1926,21 @@ function officialGptImageParamError(p: GptImageParamInput, cap: CaptureCtx | nul
                 'invalid_value',
             );
     }
+    for (const [param, raw, allowed, list] of [
+        ['background', p.background, ['transparent', 'opaque', 'auto'], "'transparent', 'opaque', and 'auto'"],
+        ['moderation', p.moderation, ['low', 'auto'], "'low' and 'auto'"],
+    ] as const) {
+        if (raw === undefined || raw === null || raw === '') continue;
+        if (typeof raw !== 'string')
+            return bad(
+                `Invalid type for '${param}': expected a string, but got ${jsTypeName(raw)} instead.`,
+                param,
+                'invalid_type',
+            );
+        const v = raw.trim().toLowerCase();
+        if (v && !(allowed as ReadonlyArray<string>).includes(v))
+            return bad(`Invalid value: '${raw}'. Supported values are: ${list}.`, param, 'invalid_value');
+    }
     const of = typeof p.outputFormat === 'string' ? p.outputFormat.trim().toLowerCase() : '';
     if (
         p.outputCompression !== undefined &&
@@ -1928,6 +1949,18 @@ function officialGptImageParamError(p: GptImageParamInput, cap: CaptureCtx | nul
     ) {
         const c =
             typeof p.outputCompression === 'number' ? p.outputCompression : Number(String(p.outputCompression).trim());
+        if (Number.isFinite(c) && c > 100)
+            return bad(
+                `Invalid 'output_compression': integer above maximum value. Expected a value <= 100, but got ${c} instead.`,
+                'output_compression',
+                'integer_above_max_value',
+            );
+        if (Number.isFinite(c) && c < 0)
+            return bad(
+                `Invalid 'output_compression': integer below minimum value. Expected a value >= 0, but got ${c} instead.`,
+                'output_compression',
+                'integer_below_min_value',
+            );
         if (Number.isFinite(c) && (of === '' || of === 'png') && c < 100)
             return bad(
                 'Compression less than 100 is not supported for PNG output format',
@@ -2304,6 +2337,8 @@ interface Gpt26ExtraParams {
     hasMarkup: boolean;
 }
 const GPT_IMAGE_PROMPT_MAX_CHARS = 32_000;
+/** gpt-image edits 单张输入图上限(官方 50MB)。 */
+const GPT_IMAGE_INPUT_MAX_BYTES = 50 * 1024 * 1024;
 const SAFETY_IDENTIFIER_MAX_CHARS = 128;
 
 /** 透明背景配 jpeg:jpeg 无 alpha,官方 400。2.5 此前没拦 —— 上游兑现透明返 RGBA PNG、适配器再转码成 jpeg,
@@ -2906,6 +2941,8 @@ async function handleImagesDalle(
                             outputCompression: form.get('output_compression') ?? undefined,
                             hasStyle: form.has('style'),
                             hasInputFidelity: form.has('input_fidelity'),
+                            background: form.get('background') ?? undefined,
+                            moderation: form.get('moderation') ?? undefined,
                             tier5: isGptImage25Model(model),
                         },
                         cap,
@@ -2942,6 +2979,15 @@ async function handleImagesDalle(
                         return imageError('stream supports n=1 only', 400, cap, { code: 'invalid_value', param: 'n' });
                     // /images/edits 必须带输入图(官方 400 missing_required_parameter)
                     if (isImagesEditsPath(path) && formImageFiles(form).length === 0) return missingImageError(cap);
+                    // 单张输入图 ≤ 50MB(官方上限;此前 55.8MB 也照收出图,2026-11-30 客户官方对齐测试)。文案未用官方 key 实测。
+                    const oversized = formImageFiles(form).find((f) => f.size > GPT_IMAGE_INPUT_MAX_BYTES);
+                    if (oversized)
+                        return imageError(
+                            `Invalid image file: image size ${(oversized.size / 1024 / 1024).toFixed(1)}MB exceeds the maximum of 50MB.`,
+                            400,
+                            cap,
+                            { param: 'image', code: 'invalid_image_file' },
+                        );
                     // mask 必须是非空文件(文本字段 / 空文件此前被静默丢弃 → 整图重绘照常计费)
                     const maskErr = multipartMaskShapeError(form.get('mask'));
                     if (maskErr) return imageError(maskErr.message, 400, cap, { code: maskErr.code, param: 'mask' });
@@ -3133,6 +3179,8 @@ async function handleImagesDalle(
                             outputCompression: body.output_compression,
                             hasStyle: 'style' in body,
                             hasInputFidelity: 'input_fidelity' in body,
+                            background: body.background,
+                            moderation: body.moderation,
                             tier5: isGptImage25Model(model),
                         },
                         cap,
