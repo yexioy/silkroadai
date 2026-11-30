@@ -2557,6 +2557,70 @@ describe('/v1 proxy — 裸名按量 gemini-3-pro-image / gemini-3.1-flash-image
     });
 });
 
+describe('/v1 proxy — 「Gemini香蕉生图按张」组 -c SKU 接入(一口价 → 档位锁死)', () => {
+    function sentImageConfig(): { imageSize: string; aspectRatio?: string } {
+        const call = mockFetch.mock.calls.find(([u]) => String(u).includes(':generateContent'));
+        expect(call).toBeDefined();
+        const sent = JSON.parse(String((call![1] as RequestInit).body)) as {
+            generationConfig: { imageConfig: { imageSize: string; aspectRatio?: string } };
+        };
+        return sent.generationConfig.imageConfig;
+    }
+
+    const TIERS: Array<[string, string]> = [
+        ['gemini-2.5-flash-image-c', '1K'],
+        ['gemini-3.1-flash-image-c', '2K'],
+        ['gemini-3.1-flash-lite-image-c', '2K'],
+        ['gemini-nano-banana-2.1-c', '2K'],
+        ['gemini-3-pro-image-c', '4K'],
+    ];
+
+    for (const [MODEL, TIER] of TIERS) {
+        it(`${MODEL}: images/generations → 翻译到 native(不再透传 500),锁 ${TIER},size 被忽略`, async () => {
+            mockFetch.mockReset();
+            mockFetch.mockResolvedValueOnce(geminiNativeResponse());
+            const res = await POST(
+                makeReq('/images/generations', {
+                    body: { model: MODEL, prompt: 'x', size: TIER === '4K' ? '1K' : '4K', aspect_ratio: '16:9' },
+                }),
+                ctx('images', 'generations'),
+            );
+            expect(res.status).toBe(200);
+            const [url] = mockFetch.mock.calls[0] as [string];
+            expect(url).toBe(`${NEWAPI_BASE}/v1beta/models/${MODEL}:generateContent`);
+            expect(sentImageConfig()).toEqual({ imageSize: TIER, aspectRatio: '16:9' });
+            const data = (await res.json()) as { data: Array<{ url: string }> };
+            expect(data.data[0].url).toMatch(/^https:\/\//);
+        });
+    }
+
+    it('chat/completions 同样翻译到 native + 托管 URL', async () => {
+        mockFetch.mockReset();
+        mockFetch.mockResolvedValueOnce(geminiNativeResponse());
+        const res = await POST(
+            makeReq('/chat/completions', {
+                body: { model: 'gemini-nano-banana-2.1-c', messages: [{ role: 'user', content: 'a cat' }] },
+            }),
+            ctx('chat', 'completions'),
+        );
+        expect(res.status).toBe(200);
+        expect(res.headers.get('X-Silkroadai-Translated')).toBe('gemini-native');
+        expect(sentImageConfig().imageSize).toBe('2K');
+    });
+
+    it('非法 aspect_ratio → 400 不打上游', async () => {
+        mockFetch.mockReset();
+        const res = await POST(
+            makeReq('/images/generations', {
+                body: { model: 'gemini-3.1-flash-lite-image-c', prompt: 'x', aspect_ratio: '7:3' },
+            }),
+            ctx('images', 'generations'),
+        );
+        expect(res.status).toBe(400);
+        expect(mockFetch).not.toHaveBeenCalled();
+    });
+});
+
 describe('/v1 proxy — Gemini 生图 chat stream:true → OpenAI chunk 形 SSE(2026-10-22 前被忽略回 JSON)', () => {
     it('stream:true → text/event-stream,首 chunk 带 content,尾 chunk finish_reason=stop + usage,[DONE] 收尾', async () => {
         mockFetch.mockReset();
