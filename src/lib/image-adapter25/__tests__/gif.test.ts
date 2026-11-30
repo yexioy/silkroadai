@@ -371,6 +371,25 @@ describe('适配器 GIF 全流程', () => {
         expect(await framesOf(j.data[0].b64_json)).toMatchObject({ pages: 9, w: 816, h: 816 });
     });
 
+    it.each(['wetokenasia26', 'ztyunjuan26k'])(
+        '%s(官k组,yieldEditsFrames)改图 GIF frame_count 10–16 → 503 让路不打上游;17 仍 400;9 以内照常本地抽帧',
+        async (provider) => {
+            for (const fc of ['10', '16']) {
+                const res = await postEdit(provider, { size: '512x512', frame_count: fc });
+                expect(res.status).toBe(503);
+                expect(((await res.json()) as { error: { code: string } }).error.code).toBe('upstream_unavailable');
+            }
+            const over = await postEdit(provider, { size: '512x512', frame_count: '17' });
+            expect(over.status).toBe(400);
+            expect(((await over.json()) as { error: { message: string } }).error.message).toContain('from 2 to 16');
+            expect(fetchMock).not.toHaveBeenCalled();
+            upstreamReturns((await animatedGif(816, 9, 200)).toString('base64'));
+            const ok = await postEdit(provider, { size: '512x512', frame_count: '9' });
+            expect(ok.status).toBe(200);
+            expect(fetchMock).toHaveBeenCalledTimes(1);
+        },
+    );
+
     it('改图 GIF frame_count=12 → 400 说明改图上限 9,不打上游', async () => {
         const res = await postEdit('ztyunjuan26', { size: '512x512', frame_count: '12' });
         expect(res.status).toBe(400);

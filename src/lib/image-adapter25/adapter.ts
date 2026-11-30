@@ -1142,6 +1142,23 @@ export async function handleAdapter25Image(
                 'unsupported',
             );
         }
+        // 改图只能本地从 9 帧里抽帧:10–16 帧让路给同组原生支持的渠道(yieldEditsFrames;未开的上游在 gpt26ParamError 已 400)
+        if (
+            provider.gif?.yieldEditsFrames &&
+            mode === 'edits' &&
+            !provider.gif.nativeEditsFrames &&
+            (gifFrames ?? 0) > EDITS_GIF_MAX_FRAME_COUNT
+        ) {
+            console.warn('[image-adapter25] gif edits frame_count not served by provider', {
+                provider: providerName,
+                gifFrames,
+            });
+            return failover(
+                'gif_frames_not_served',
+                `gif edits frame_count ${gifFrames} not served by '${providerName}'`,
+                'unsupported',
+            );
+        }
         const up = provider.gif?.nativeSmallSizes ? gifTarget : gifUpstreamDims(gifTarget);
         parsed = { ...parsed, size: `${up.w}x${up.h}` };
         if (provider.gif?.localFrames || (mode === 'edits' && !provider.gif?.nativeEditsFrames)) {

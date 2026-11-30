@@ -55,6 +55,10 @@ export interface GifProviderCaps {
     localFrames?: boolean;
     /** 上游对低于 gpt-image 最低像素的 GIF 尺寸如实出图(yobox26:512² / 512×768)→ 不放大,原生交付保住签名。 */
     nativeSmallSizes?: boolean;
+    /** 改图 GIF 的 frame_count 超过本地抽帧上限(10–16)时不回 400,改为 503 让路给同组原生支持的渠道
+     *  (oai高价官k渠道:ch340 直连官方口径 2–16,2026-11-30 实测 512² 16 帧如实)。只给【同组确有这种兜底渠道】
+     *  的上游开:没有兜底时让路只会把一条说清楚的 400 变成 503。 */
+    yieldEditsFrames?: boolean;
 }
 
 export interface Gpt26ParamError {
@@ -129,7 +133,7 @@ export function gpt26ParamError(
                 param: 'frame_count',
                 code: 'invalid_value',
             };
-        if (isEdits && !caps.nativeEditsFrames && v > EDITS_GIF_MAX_FRAME_COUNT)
+        if (isEdits && !caps.nativeEditsFrames && !caps.yieldEditsFrames && v > EDITS_GIF_MAX_FRAME_COUNT)
             return {
                 detail: `Invalid 'frame_count' for GIF output from image edits. Received ${v}. Use an integer from ${MIN_FRAME_COUNT} to ${EDITS_GIF_MAX_FRAME_COUNT}, or omit 'frame_count' to use ${GIF_DEFAULT_FRAME_COUNT}.`,
                 param: 'frame_count',
