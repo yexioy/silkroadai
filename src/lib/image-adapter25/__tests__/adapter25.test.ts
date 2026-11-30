@@ -3162,6 +3162,21 @@ describe('codexvipc25 / codexvipc26(ChatGPT 网页逆向线;「image 逆向 大�
         expect(fetchMock).not.toHaveBeenCalled();
     });
 
+    it('显式尺寸超过原生 ~1.57MP(2K / 4K 是放大件)→ 503 让路,不打上游', async () => {
+        for (const [provider, model] of [
+            ['codexvipc25', 'gpt-image-2.5-flare'],
+            ['codexvipc26', 'gpt-image-2.6-flare'],
+        ] as const) {
+            expect(IMAGE_PROVIDERS_25[provider].maxNativePixels).toBe(1_600_000);
+            for (const size of ['2048x2048', '3840x2160']) {
+                fetchMock.mockClear();
+                const res = await gen(provider, { model, size });
+                expect(res.status).toBe(503);
+                expect(fetchMock).not.toHaveBeenCalled();
+            }
+        }
+    });
+
     it('改图输入图总体积 > 20MB → 503 让路,不打上游', async () => {
         for (const [provider, model] of [
             ['codexvipc25', 'gpt-image-2.5-flare'],

@@ -1094,6 +1094,22 @@ export async function handleAdapter25Image(
         }
     }
 
+    // ---- 显式尺寸超过该上游原生出图像素(codexvipc:~1.57MP 原图放大到 2K / 4K)→ 让路给同组兜底渠道,不打上游 ----
+    if (provider.maxNativePixels && !isAutoSize(parsed.size)) {
+        const reqDims = parseSize(parsed.size);
+        if (reqDims && reqDims.w * reqDims.h > provider.maxNativePixels) {
+            console.warn('[image-adapter25] size above provider native pixels', {
+                provider: providerName,
+                size: parsed.size,
+            });
+            return failover(
+                'upscaled_size_not_served',
+                `size ${parsed.size} not served natively by provider '${providerName}'`,
+                'unsupported',
+            );
+        }
+    }
+
     // ---- 非法 quality 入口拦截(客户反馈:传 ultra 我们静默按 low 出图 + 计费)----
     // normQuality25 把未知值归一 low 是给 auto/缺省用的;但客户【显式】传了一个非法档位(如 ultra),
     // 应像官方/上游一样明确 400 拒,而不是静默降成 low 出张图还收费。空/缺省不拦(走 auto→low)。
