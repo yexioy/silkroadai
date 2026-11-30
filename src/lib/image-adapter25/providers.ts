@@ -61,10 +61,10 @@ export interface ImageProvider25 {
     /** 发给上游的 `response_format`。缺省不发(官方 gpt-image 拒收该参数)。yobox26 的 url 形态对 GIF 恒失败
      *  (等 60–115s 后 503 / 429),所以该线一律要 b64。 */
     upstreamResponseFormat?: 'b64_json';
-    /** 计费档下限:归一后的档位低于它时按它计费 + 回显(发给上游的 quality 不变)。目前只有 'medium':
-     *  low / auto / 缺省一律按 medium 收。给「上游一口价、档位不兑现」的线用(codexvipc25 / 26:operator 2026-11-29
-     *  拍板 low 按 medium 起收、不传默认 medium)。缺省 = 不设下限(auto / 缺省按 low)。 */
-    minBillQuality?: 'medium';
+    /** 客户【没指定档位】(quality=auto 或不传)时按哪一档计费 + 回显;发给上游的 quality 不变。目前只有 'medium'。
+     *  客户显式传的档位一律按所传档计费,不受影响(codexvipc25 / 26:operator 2026-11-30 拍板 auto / 不传按 medium,
+     *  传 low 就按 low)。缺省 = auto / 不传按 low。 */
+    autoBillQuality?: 'medium';
     /** true = 上游不支持蒙版改图(带 mask 必失败)→ 带 mask 的请求 503 让路,不打上游。 */
     noMask?: boolean;
 }
@@ -425,7 +425,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
     //  - 图源是 ChatGPT 网页出的 ~1.5MP 原图(1254² / 1402×1122 / 1672×941),网关缩放到请求尺寸再用测试证书重签
     //    (signer「C2PA Test Signing Cert」,父清单 OpenAI OpCo)→ 显式尺寸如实(2K / 4K 是放大件);
     //  - quality 不兑现:low / max / xhigh 同延迟(33s / 31s / 30s)同体积,上游 usage 恒 ~200/张 → 丢弃自算;五档原样透传全收,不设 qualities / upstreamQuality;
-    //    low 的官方 token 合成价低于上游单张成本 → minBillQuality:low / auto / 缺省按 medium 计费 + 回显,其余按请求档;
+    //    客户显式传的档位按所传档计费(含 low);auto / 不传 → autoBillQuality 按 medium 计费 + 回显;
     //  - n 原生 honor(2.5 flare n=3 返 3 张、2.6 sunburst n=2 返 2 张)→ nativeN;
     //  - 默认返 b64_json、jpeg / webp 真返;不传 size → 按 prompt 选原生画幅(非 16 倍数,如 1402×1122),按实际尺寸计费;
     //  - edits multipart 单图 / image[] 多图通(不传 size 回原生画幅 1254² / 1672×941);mask 不生效(整图重绘,2026-11-27 客户矩阵
@@ -436,13 +436,13 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         brand: /\b(?:aicodexvip|aicodex|codexvip|subdirect|chatgpt2api|adobe2api)\b/gi,
         models: GPT_IMAGE_25_MODELS,
         nativeN: true,
-        minBillQuality: 'medium',
+        autoBillQuality: 'medium',
     },
     codexvipc26: {
         baseUrl: 'https://subdirect.aicodexvip.top',
         brand: /\b(?:aicodexvip|aicodex|codexvip|subdirect|chatgpt2api|adobe2api)\b/gi,
         models: GPT_IMAGE_26_MODELS,
         nativeN: true,
-        minBillQuality: 'medium',
+        autoBillQuality: 'medium',
     },
 };

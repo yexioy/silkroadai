@@ -2575,6 +2575,24 @@ export function normalizeEchoQuality(requested: string, gptDefaults: boolean, ti
     return gptDefaults ? 'low' : '';
 }
 
+/** 请求没指定档位(auto / 缺省)且上游回了合法官方枚举 → 返回上游档位;否则 null(由 normalizeEchoQuality 兜底)。
+ *  只对 gpt-image 模型生效;xhigh / max 只在 tier5(2.5 / 2.6)下算合法。 */
+export function resolveAutoEchoQuality(
+    requested: string,
+    upstream: unknown,
+    gptDefaults: boolean,
+    tier5 = false,
+): string | null {
+    if (!gptDefaults) return null;
+    const req = requested.trim().toLowerCase();
+    if (req !== '' && req !== 'auto') return null;
+    if (typeof upstream !== 'string') return null;
+    const up = upstream.trim().toLowerCase();
+    if (up === 'low' || up === 'medium' || up === 'high') return up;
+    if (tier5 && (up === 'xhigh' || up === 'max')) return up;
+    return null;
+}
+
 /** 官方 background 枚举 opaque/transparent;缺省补 opaque(仅 gpt-image),非法值不回显。 */
 export function normalizeEchoBackground(requested: string, gptDefaults: boolean): string {
     const s = requested.trim().toLowerCase();
@@ -2747,7 +2765,11 @@ async function reshapeOpenAiImageResponse(
     //  - background:opaque/transparent 枚举;非法值不回显,缺省补 opaque。
     // 覆盖上游带的非法值(不再 `undefined 才补`):上游把 quality 漏成 standard 等旧词也纠正。
     if (echo) {
-        const q = normalizeEchoQuality(echo.quality, echo.gptDefaults, echo.tier5 === true);
+        // 客户没指定档位(auto / 缺省)时,上游若回了合法枚举就以它为准:适配器按 provider 规则定档
+        // (如逆向大客户线 auto → medium),回显要与账单一致。客户显式传档位时仍按请求值回显。
+        const q =
+            resolveAutoEchoQuality(echo.quality, j.quality, echo.gptDefaults, echo.tier5 === true) ??
+            normalizeEchoQuality(echo.quality, echo.gptDefaults, echo.tier5 === true);
         if (q) out.quality = q;
         const bg = normalizeEchoBackground(echo.background, echo.gptDefaults);
         const trustUpstream = deliveredFormat === 'svg' || deliveredFormat === 'gif';
