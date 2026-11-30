@@ -221,6 +221,15 @@ const GEMINI_IMAGE_MODELS: Record<string, '1K' | '2K' | '4K'> = {
     // 「Gemini 3 image models generate 1K images by default」→ 默认 1K、size 可选(SIZE_SELECTABLE_MODELS)。
     'gemini-3-pro-image': '1K',
     'gemini-3.1-flash-image': '1K',
+    // 「Gemini香蕉生图按张」组(ch352 yobox 直连,不经 gemini-adapter):new-api 按 billing_expr fixed() 一口价
+    // 按张计费,model_mapping 把 -c 翻回底模给上游。不在此表时 /v1/images/* 透传 → new-api 本地拒
+    // "only imagen models are supported" 500(2026-11-30 c-d4afc740 实撞)。一口价 → 档位锁死、size 被忽略
+    // (不进 SIZE_SELECTABLE_MODELS),否则客户同价可点 4K。
+    'gemini-2.5-flash-image-c': '1K',
+    'gemini-3.1-flash-image-c': '2K',
+    'gemini-3.1-flash-lite-image-c': '2K',
+    'gemini-nano-banana-2.1-c': '2K',
+    'gemini-3-pro-image-c': '4K',
 };
 
 /** 仅这些模型允许客户用 `size` 选 imageSize(其余按 GEMINI_IMAGE_MODELS 固定档,size 被忽略)。
@@ -346,6 +355,12 @@ GEMINI_ASPECT_RATIOS['gemini-3-pro-image'] = new Set([
     '16:9',
     '21:9',
 ]);
+// 按张组 -c SKU 与底模同源 → 复用底模白名单(lite 底模不在表内,与 3.1 flash 同族,共用其 14 比例)。
+GEMINI_ASPECT_RATIOS['gemini-2.5-flash-image-c'] = GEMINI_ASPECT_RATIOS['gemini-2.5-flash-image'];
+GEMINI_ASPECT_RATIOS['gemini-3.1-flash-image-c'] = GEMINI_ASPECT_RATIOS['gemini-3.1-flash-image'];
+GEMINI_ASPECT_RATIOS['gemini-3.1-flash-lite-image-c'] = GEMINI_ASPECT_RATIOS['gemini-3.1-flash-image'];
+GEMINI_ASPECT_RATIOS['gemini-nano-banana-2.1-c'] = GEMINI_ASPECT_RATIOS['gemini-nano-banana-2.1'];
+GEMINI_ASPECT_RATIOS['gemini-3-pro-image-c'] = GEMINI_ASPECT_RATIOS['gemini-3-pro-image'];
 
 const CLAUDE_MAX_TOKENS_CAP = 4096;
 
