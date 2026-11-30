@@ -280,7 +280,7 @@ describe('适配器 GIF 全流程', () => {
 
     it('we-token 2.6(无 gif 能力声明)忽略 frame_count 交 9 帧 → 抽回请求的 2 帧(2026-11-19 客户反馈)', async () => {
         upstreamReturns((await animatedGif(816, 9, 200)).toString('base64'));
-        const res = await post('wetokenasia26', 'gpt-image-2.6-flare', { frame_count: 2 });
+        const res = await post('ztyunjuan26', 'gpt-image-2.6-flare', { frame_count: 2 });
         expect(res.status).toBe(200);
         expect(sent()).toMatchObject({ frame_count: 2 });
         const j = (await res.json()) as { data: Array<{ b64_json: string }> };
@@ -289,7 +289,7 @@ describe('适配器 GIF 全流程', () => {
 
     it('缺省 size 按 512×512:上游收 816×816(不把 1024² 的 auto 发上游)', async () => {
         upstreamReturns((await animatedGif(816, 2, 200)).toString('base64'));
-        const res = await post('wetokenasia26', 'gpt-image-2.6-flare', {});
+        const res = await post('ztyunjuan26', 'gpt-image-2.6-flare', {});
         expect(res.status).toBe(200);
         expect(sent().size).toBe('816x816');
         expect(((await res.json()) as { size: string }).size).toBe('512x512');
@@ -341,28 +341,25 @@ describe('适配器 GIF 全流程', () => {
         );
     };
 
-    it.each(['ztyunjuan26', 'wetokenasia26'])(
-        '%s 改图 GIF:帧参数不发上游,本地抽成 3 帧 100ms,按 3 帧拼图计费',
-        async (provider) => {
-            upstreamReturns((await animatedGif(816, 9, 200)).toString('base64'));
-            const res = await postEdit(provider, { size: '512x512', frame_count: '3', frame_duration_ms: '100' });
-            expect(res.status).toBe(200);
-            const f = fetchMock.mock.calls[0][1]?.body as FormData;
-            expect(f.get('frame_count')).toBeNull();
-            expect(f.get('frame_duration_ms')).toBeNull();
-            expect(f.get('output_format')).toBe('gif');
-            expect(f.get('size')).toBe('816x816');
-            const j = (await res.json()) as {
-                size: string;
-                output_format: string;
-                usage: { output_tokens: number };
-                data: Array<{ b64_json: string }>;
-            };
-            expect(j).toMatchObject({ size: '512x512', output_format: 'gif' });
-            expect(await framesOf(j.data[0].b64_json)).toEqual({ pages: 3, delay: [100, 100, 100], w: 512, h: 512 });
-            expect(j.usage.output_tokens).toBe(555); // 512² low,2-8 帧拼 4×2,与官方一致
-        },
-    );
+    it.each(['ztyunjuan26'])('%s 改图 GIF:帧参数不发上游,本地抽成 3 帧 100ms,按 3 帧拼图计费', async (provider) => {
+        upstreamReturns((await animatedGif(816, 9, 200)).toString('base64'));
+        const res = await postEdit(provider, { size: '512x512', frame_count: '3', frame_duration_ms: '100' });
+        expect(res.status).toBe(200);
+        const f = fetchMock.mock.calls[0][1]?.body as FormData;
+        expect(f.get('frame_count')).toBeNull();
+        expect(f.get('frame_duration_ms')).toBeNull();
+        expect(f.get('output_format')).toBe('gif');
+        expect(f.get('size')).toBe('816x816');
+        const j = (await res.json()) as {
+            size: string;
+            output_format: string;
+            usage: { output_tokens: number };
+            data: Array<{ b64_json: string }>;
+        };
+        expect(j).toMatchObject({ size: '512x512', output_format: 'gif' });
+        expect(await framesOf(j.data[0].b64_json)).toEqual({ pages: 3, delay: [100, 100, 100], w: 512, h: 512 });
+        expect(j.usage.output_tokens).toBe(555); // 512² low,2-8 帧拼 4×2,与官方一致
+    });
 
     it('改图 GIF 不带帧参数:上游的 9 帧原样交付', async () => {
         upstreamReturns((await animatedGif(816, 9, 200)).toString('base64'));
@@ -371,24 +368,67 @@ describe('适配器 GIF 全流程', () => {
         expect(await framesOf(j.data[0].b64_json)).toMatchObject({ pages: 9, w: 816, h: 816 });
     });
 
-    it.each(['wetokenasia26', 'ztyunjuan26k'])(
-        '%s(官k组,yieldEditsFrames)改图 GIF frame_count 10–16 → 503 让路不打上游;17 仍 400;9 以内照常本地抽帧',
-        async (provider) => {
-            for (const fc of ['10', '16']) {
-                const res = await postEdit(provider, { size: '512x512', frame_count: fc });
+    describe.each(['wetokenasia26', 'ztyunjuan26k'])('%s(官k组,nativeOnly):GIF 只交上游原件', (provider) => {
+        it('要本地改才给得出的请求 → 503 让路不打上游;17 帧仍 400', async () => {
+            const yields = [
+                await post(provider, 'gpt-image-2.6-flare', { output_format: 'gif' }), // auto
+                await post(provider, 'gpt-image-2.6-flare', { output_format: 'gif', size: '512x512' }),
+                await post(provider, 'gpt-image-2.6-flare', { output_format: 'gif', size: '512x512', frame_count: 16 }),
+                await postEdit(provider, { size: '512x512' }),
+                await postEdit(provider, { size: '832x832', frame_count: '4' }),
+                await postEdit(provider, { size: '832x832', frame_count: '16' }),
+                await postEdit(provider, { size: '832x832', frame_duration_ms: '100' }),
+            ];
+            for (const res of yields) {
                 expect(res.status).toBe(503);
                 expect(((await res.json()) as { error: { code: string } }).error.code).toBe('upstream_unavailable');
             }
-            const over = await postEdit(provider, { size: '512x512', frame_count: '17' });
+            const over = await postEdit(provider, { size: '832x832', frame_count: '17' });
             expect(over.status).toBe(400);
             expect(((await over.json()) as { error: { message: string } }).error.message).toContain('from 2 to 16');
             expect(fetchMock).not.toHaveBeenCalled();
-            upstreamReturns((await animatedGif(816, 9, 200)).toString('base64'));
-            const ok = await postEdit(provider, { size: '512x512', frame_count: '9' });
-            expect(ok.status).toBe(200);
-            expect(fetchMock).toHaveBeenCalledTimes(1);
-        },
-    );
+        });
+
+        it('原生给得出的 → 尺寸与帧参数原样发上游,交付字节与上游原件一致', async () => {
+            const gif = (await animatedGif(832, 4, 100)).toString('base64');
+            upstreamReturns(gif);
+            const res = await post(provider, 'gpt-image-2.6-flare', {
+                output_format: 'gif',
+                size: '832x832',
+                frame_count: 4,
+                frame_duration_ms: 100,
+            });
+            expect(res.status).toBe(200);
+            expect(sent()).toMatchObject({ size: '832x832', frame_count: 4, frame_duration_ms: 100 });
+            const j = (await res.json()) as { data: Array<{ b64_json: string }>; size: string };
+            expect(j.data[0].b64_json).toBe(gif);
+            expect(j.size).toBe('832x832');
+        });
+
+        it('改图不带帧参数 → 9 帧原件原样交付', async () => {
+            const gif = (await animatedGif(832, 9, 200)).toString('base64');
+            upstreamReturns(gif);
+            const res = await postEdit(provider, { size: '832x832' });
+            expect(res.status).toBe(200);
+            expect(((await res.json()) as { data: Array<{ b64_json: string }> }).data[0].b64_json).toBe(gif);
+        });
+
+        it.each([
+            ['尺寸不符', 816, 4, 100],
+            ['帧数不符', 832, 9, 100],
+            ['帧时长不符', 832, 4, 200],
+        ])('上游交付%s → 503 让路,不本地改', async (_name, size, frames, delay) => {
+            upstreamReturns((await animatedGif(size, frames, delay)).toString('base64'));
+            const res = await post(provider, 'gpt-image-2.6-flare', {
+                output_format: 'gif',
+                size: '832x832',
+                frame_count: 4,
+                frame_duration_ms: 100,
+            });
+            expect(res.status).toBe(503);
+            expect(((await res.json()) as { error: { code: string } }).error.code).toBe('upstream_unavailable');
+        });
+    });
 
     it('改图 GIF frame_count=12 → 400 说明改图上限 9,不打上游', async () => {
         const res = await postEdit('ztyunjuan26', { size: '512x512', frame_count: '12' });

@@ -55,10 +55,12 @@ export interface GifProviderCaps {
     localFrames?: boolean;
     /** 上游对低于 gpt-image 最低像素的 GIF 尺寸如实出图(yobox26:512² / 512×768)→ 不放大,原生交付保住签名。 */
     nativeSmallSizes?: boolean;
-    /** 改图 GIF 的 frame_count 超过本地抽帧上限(10–16)时不回 400,改为 503 让路给同组原生支持的渠道
-     *  (oai高价官k渠道:ch340 直连官方口径 2–16,2026-11-30 实测 512² 16 帧如实)。只给【同组确有这种兜底渠道】
-     *  的上游开:没有兜底时让路只会把一条说清楚的 400 变成 503。 */
-    yieldEditsFrames?: boolean;
+    /** 交付的 GIF 必须是上游原件(带官方 C2PA),适配器一律不放大缩回 / 不抽帧 / 不改帧时长:凡是要靠本地改才给得出的
+     *  请求(尺寸 auto 或低于最低像素、改图带任一帧参数)503 让路不打上游;收图后尺寸 / 帧数 / 帧时长与请求不符的也让路。
+     *  2026-11-30 两家上游直探:单帧 ≥ 655,360 像素的显式尺寸原生出图且带签名(832² 4 帧、816² 12 帧、1280×720 9 帧、
+     *  frame_duration_ms=100 如实);512² we-token 400、ztyunjuan 静默交 816²;auto ztyunjuan 交 960²。
+     *  只给【同组有直连兜底渠道】的上游开(oai高价官k渠道 → ch340),否则只是把能出的图变成 503。 */
+    nativeOnly?: boolean;
 }
 
 export interface Gpt26ParamError {
@@ -133,7 +135,7 @@ export function gpt26ParamError(
                 param: 'frame_count',
                 code: 'invalid_value',
             };
-        if (isEdits && !caps.nativeEditsFrames && !caps.yieldEditsFrames && v > EDITS_GIF_MAX_FRAME_COUNT)
+        if (isEdits && !caps.nativeEditsFrames && !caps.nativeOnly && v > EDITS_GIF_MAX_FRAME_COUNT)
             return {
                 detail: `Invalid 'frame_count' for GIF output from image edits. Received ${v}. Use an integer from ${MIN_FRAME_COUNT} to ${EDITS_GIF_MAX_FRAME_COUNT}, or omit 'frame_count' to use ${GIF_DEFAULT_FRAME_COUNT}.`,
                 param: 'frame_count',
@@ -215,6 +217,53 @@ export function gifFrameCountOf(buf: Buffer): number {
         else break;
     }
     return frames;
+}
+
+/** 首帧的帧时长(毫秒,Graphic Control Extension 的 delay × 10);没有 / 读不出 → null。 */
+export function gifFirstFrameDelayMs(buf: Buffer): number | null {
+    if (!isGifBytes(buf) || buf.length < 13) return null;
+    const colorTable = (packed: number) => (packed & 0x80 ? 3 * (2 << (packed & 7)) : 0);
+    let p = 13 + colorTable(buf[10]);
+    while (p + 8 <= buf.length && buf[p] === 0x21) {
+        if (buf[p + 1] === 0xf9 && buf[p + 2] === 4) return buf.readUInt16LE(p + 4) * 10;
+        p += 2;
+        while (p < buf.length && buf[p] !== 0) p += buf[p] + 1;
+        p++;
+    }
+    return null;
+}
+
+/** nativeOnly 上游【不本地改】时,哪些 GIF 请求给不出原件:返回原因,给得出 → null。 */
+export function gifNativeUnserved(
+    explicitDims: { w: number; h: number } | null,
+    isEdits: boolean,
+    extras: Record<string, string>,
+): string | null {
+    if (!explicitDims) return 'size_auto';
+    if (explicitDims.w * explicitDims.h < GPT_IMAGE_MIN_PIXELS) return 'size_below_min_pixels';
+    if (isEdits && GIF_ONLY_EXTRAS.some((k) => extras[k] !== undefined)) return 'edits_frame_params';
+    return null;
+}
+
+/** 帧时长容差:GIF 以 10ms 为单位存。 */
+const GIF_DELAY_TOLERANCE_MS = 10;
+
+/** nativeOnly 交付校验:原件必须正好是请求的尺寸 / 帧数 / 帧时长(没指定时长不查)。返回不合格原因,合格 → null。 */
+export function gifNativeProblem(
+    b64: string,
+    expect: { w: number; h: number; frames: number; durationMs: number | null },
+): string | null {
+    const buf = Buffer.from(b64, 'base64');
+    const dims = gifDimensions(buf);
+    if (!dims) return 'not_gif';
+    if (dims.w !== expect.w || dims.h !== expect.h) return `size_${dims.w}x${dims.h}`;
+    const frames = gifFrameCountOf(buf);
+    if (frames !== expect.frames) return `frames_${frames}`;
+    if (expect.durationMs !== null) {
+        const delay = gifFirstFrameDelayMs(buf);
+        if (delay === null || Math.abs(delay - expect.durationMs) >= GIF_DELAY_TOLERANCE_MS) return `delay_${delay}`;
+    }
+    return null;
 }
 
 /** 首帧是否真有透明像素;读不出 → null(存疑放行)。 */
