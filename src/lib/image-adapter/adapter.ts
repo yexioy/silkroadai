@@ -843,6 +843,12 @@ export async function handleAdapterImage(
         return failover('transparent_not_served', 'provider not verified for background=transparent', 'unsupported');
     }
 
+    // ---- 上游不按蒙版改图(codexvipc:带 mask 也 200 但整图重绘)→ 让路给同组能做局部重绘的渠道,不打上游 ----
+    if (provider.noMask && parsed.mask) {
+        console.warn('[image-adapter] mask not served by provider', { provider: providerName });
+        return failover('mask_not_served', `mask edits not served by provider '${providerName}'`, 'unsupported');
+    }
+
     // ---- 尺寸白名单(调上游之前,不花钱)----
     // 只支持固定尺寸表的上游(providers.ts sizes):表外显式尺寸 / auto / 缺省一律让路,否则上游会静默改尺寸交付
     // (pixellelabs 实测 1536×1024 → 2304×1536),客户拿到的像素与请求对不上。

@@ -4698,7 +4698,36 @@ describe('codexvipc provider(ChatGPT 网页逆向线;「image 逆向 大客户�
         expect(p.upstreamModel).toBeUndefined();
         expect(p.noTransparentBackground).toBeUndefined();
         expect(p.autoBillQuality).toBe('medium');
+        expect(p.noMask).toBe(true);
         expect('aicodexvip subdirect ChatGPT2API codexvip'.replace(p.brand, '*')).toBe('* * * *');
+    });
+
+    it('带 mask 的 edits → 503 upstream_unavailable 让路(上游整图重绘),不打上游;不带 mask 的 edits 照常打上游', async () => {
+        const edit = (withMask: boolean) => {
+            const fd = new FormData();
+            fd.append('model', 'gpt-image-2');
+            fd.append('prompt', 'edit it');
+            fd.append('size', '1024x1024');
+            fd.append('image', new Blob([new Uint8Array(TINY_PNG)], { type: 'image/png' }), 'a.png');
+            if (withMask) fd.append('mask', new Blob([new Uint8Array(TINY_PNG)], { type: 'image/png' }), 'm.png');
+            return handleAdapterImage(
+                new NextRequest('http://portal.test/image-adapter/codexvipc/v1/images/edits', {
+                    method: 'POST',
+                    headers: { authorization: 'Bearer k' },
+                    body: fd,
+                }),
+                'edits',
+                'codexvipc',
+            );
+        };
+        fetchMock.mockClear();
+        const res = await edit(true);
+        expect(res.status).toBe(503);
+        expect((await res.json()).error.code).toBe('upstream_unavailable');
+        expect(fetchMock).not.toHaveBeenCalled();
+        okUpstream();
+        expect((await edit(false)).status).toBe(200);
+        expect(fetchMock).toHaveBeenCalledTimes(1);
     });
 
     it('显式档位(含 low)按所传档计费 + 回显;auto / 不传按 medium 计费 + 回显(autoBillQuality),发给上游的 quality 不变', async () => {
