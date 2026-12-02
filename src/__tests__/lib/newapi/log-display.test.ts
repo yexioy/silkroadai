@@ -19,6 +19,9 @@ import {
 const GPT_IMAGE_OTHER = '{"model_price":-1,"model_ratio":0.9285714285714286,"completion_ratio":6}';
 const GEMINI_IMAGE_OTHER = '{"model_price":0.014286,"model_ratio":0}';
 const LLM_OTHER = '{"model_price":-1,"model_ratio":2,"completion_ratio":4}';
+// gpt-image-2.6-*:全局没配 ModelRatio/ModelPrice,计费走渠道级 model_ratio 覆盖,
+// 日志 other 记的是全局值 model_price=0(≠ -1)。实测 c-de903c73 2026-12-01 样本。
+const GPT_IMAGE_26_OTHER = '{"model_price":0,"model_ratio":0,"completion_ratio":0}';
 
 describe('parseModelPrice', () => {
     it('从 other JSON 取 model_price(含 -1)', () => {
@@ -44,6 +47,13 @@ describe('isPerImageBilled', () => {
     it('other.model_price 优先级高于模型名(名字含 image 但 model_price=-1 → 显示)', () => {
         // gpt-image-2 名字含 "image",老逻辑会误藏;真实计费口径 model_price=-1 → 显示
         expect(isPerImageBilled(GPT_IMAGE_OTHER, 'gpt-image-2')).toBe(false);
+    });
+
+    it('gpt-image 族即使 model_price=0(全局未配、走渠道覆盖)也按 token 显示,不被误藏成 "—"', () => {
+        // 客户 c-de903c73 报「没有 token 数据」的根因:2.6 日志 model_price=0,
+        // gpt-image 族判据必须排在 model_price 之前,否则 0>=0 → 误判按张 → 藏 token。
+        expect(isPerImageBilled(GPT_IMAGE_26_OTHER, 'gpt-image-2.6-sunburst')).toBe(false);
+        expect(isPerImageBilled(GPT_IMAGE_26_OTHER, 'gpt-image-2.6-flare')).toBe(false);
     });
 
     it('other 缺失 → 回退模型名;gpt-image 族恒按 token(即使缺 other 也显示)', () => {

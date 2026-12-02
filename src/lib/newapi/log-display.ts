@@ -239,9 +239,13 @@ export function mergeTaskSettlements<L extends { quota: number; other?: string |
 export function isPerImageBilled(other: string | null | undefined, model: string): boolean {
     const task = parseTaskUsage(other);
     if (task.isTask) return task.tokens <= 0;
+    // gpt-image 族恒按 token 计费(gpt-image-2 / 2.5 / 2.6 …)—— 此判据必须排在 model_price 之前。
+    // 部分 SKU(如 gpt-image-2.6-sunburst/-flare)全局没配 ModelRatio/ModelPrice、计费走渠道级
+    // model_ratio 覆盖,new-api 往日志 `other` 写的是全局值 model_price=0;若先走下面的 `mp >= 0`
+    // 会被误判成「按张」而把真实 token 藏成 "—"(客户报「没有 token 数据」正是这个)。计费一直正确,纯展示坑。
+    const m = (model || '').toLowerCase();
+    if (m.includes('gpt-image')) return false;
     const mp = parseModelPrice(other);
     if (mp != null) return mp >= 0;
-    const m = (model || '').toLowerCase();
-    if (m.includes('gpt-image')) return false; // gpt-image 族按 token 计费,即使缺 other 也要显示 token
     return isImageModel(m);
 }
