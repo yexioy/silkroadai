@@ -389,6 +389,17 @@ describe('适配器 GIF 全流程', () => {
             expect(fetchMock).not.toHaveBeenCalled();
         });
 
+        it('svg → 503 让路给同组直连渠道(不回 400,免得代理层去走本组跑不通的两步流程)', async () => {
+            const res = await post(provider, 'gpt-image-2.6-sunburst', {
+                output_format: 'svg',
+                size: '1024x1024',
+                svg: { model: 'gpt-6.1-sol' },
+            });
+            expect(res.status).toBe(503);
+            expect(((await res.json()) as { error: { code: string } }).error.code).toBe('upstream_unavailable');
+            expect(fetchMock).not.toHaveBeenCalled();
+        });
+
         it('原生给得出的 → 尺寸与帧参数原样发上游,交付字节与上游原件一致', async () => {
             const gif = (await animatedGif(832, 4, 100)).toString('base64');
             upstreamReturns(gif);

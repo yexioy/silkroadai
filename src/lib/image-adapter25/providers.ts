@@ -67,6 +67,10 @@ export interface ImageProvider25 {
     autoBillQuality?: 'medium';
     /** true = 上游不支持蒙版改图(带 mask 必失败,或 200 但整图重绘)→ 带 mask 的请求 503 让路,不打上游。 */
     noMask?: boolean;
+    /** true = 2.6 `output_format=svg` 503 让路给同组直连渠道(原生出 SVG),不回 400。缺省的 400 会让 /v1 代理改走两步作者流程,
+     *  那需要客户分组里挂得有 `svg.model` 文本渠道;「oai高价官k渠道」只有图片模型,400 最终变成「model is not available for
+     *  SVG generation」,而同组 ch340 原生支持却轮不到(new-api 只对 503 换渠道)。只在组里有原生 SVG 兜底渠道时才开。 */
+    yieldSvg?: boolean;
     /** 改图输入图【总字节】上限:超过 → 503 让路给同组兜底渠道,不打上游。给大输入会拖到超时的上游用
      *  (codexvipc 系 2026-11-30 实测:12MB 44s、17MB 168s、25MB 185s、51MB 600s+ 无响应)。只在组里有兜底渠道时才设。 */
     maxInputBytes?: number;
@@ -153,6 +157,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         nativeN: true, // 2026-11-06 实测 n=2 真返 2 张不同的图
         // 只挂在 oai高价官k渠道(ch326):GIF 只交带官方签名的原件,要本地改才给得出的让路给同组 ch340(2026-11-30 operator 拍板)
         gif: { nativeOnly: true },
+        yieldSvg: true, // 官k组没有文本渠道,SVG 交给同组 ch340 原生出(2026-12-04)
     },
     // llmway25:llmway.ai 对 gpt-image-2.5 两模型是真 OpenAI 直通(2026-09-13 实测 27/27 带 OpenAI OpCo
     // C2PA、PNG 原始编码单 IDAT 不经重编码;1024² / 1536×1024 / 1024×1536 / 2880² / 3840×2160 全如实、
@@ -350,6 +355,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         upstreamQuality: GPT_IMAGE_26_UPSTREAM_QUALITY,
         modelMapByQuality: GPT_IMAGE_26_MODEL_MAP_BY_QUALITY,
         gif: { nativeOnly: true },
+        yieldSvg: true, // 官k组没有文本渠道,SVG 交给同组 ch340 原生出(2026-12-04)
     },
     // sudumagzs25:www.suduma.com 的 `-gzs` 同步变体(2026-10-18 上游新增;同 key sk-21fb…)。与 suduma25(异步任务形)的区别:
     // POST /v1/images/generations 直接等 60–130s 返 OpenAI 同步壳 `{created, data:[{url}]}`,不再提交+轮询 → 走普通同步直转,
