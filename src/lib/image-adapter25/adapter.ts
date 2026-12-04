@@ -1067,6 +1067,11 @@ export async function handleAdapter25Image(
     const partialFrames = takePartialFrames(parsed.extras);
     const isGpt26 = (GPT_IMAGE_26_MODELS as ReadonlyArray<string>).includes(parsed.model);
     parsed = { ...parsed, extras: pruneGpt26Extras(parsed.extras, isGpt26) };
+    // ---- SVG 让路(yieldSvg,官k组):本线出不了 SVG、组里也没有两步流程要的文本渠道 → 503 交给同组直连渠道原生出 ----
+    if (isGpt26 && provider.yieldSvg && requestedOutputFormat(parsed.extras) === 'svg') {
+        console.warn('[image-adapter25] svg not served by provider', { provider: providerName });
+        return failover('svg_not_served', `svg output not served by provider '${providerName}'`, 'unsupported');
+    }
     if (isGpt26) {
         const paramErr = gpt26ParamError(parsed.extras, parsed.mask !== null, mode === 'edits', provider.gif);
         if (paramErr) {
