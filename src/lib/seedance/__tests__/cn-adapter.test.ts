@@ -918,6 +918,8 @@ describe('国内版 2.5 480p 单档 → service-inference.ai(缺省 /v2,env 可�
 
     beforeEach(() => {
         vi.stubEnv('SEEDANCE_SVCINF_KEY', SVC_KEY);
+        // 2026-12-07 起 480p 缺省走 xinhankr;本组测的是 env 切回 svcinf 后的行为
+        vi.stubEnv('SEEDANCE_CN_25_480P_PROVIDER', 'svcinf');
         mockFetch.mockImplementation(async (url: string, init?: RequestInit) => {
             const u = String(url);
             const method = (init?.method || 'GET').toUpperCase();
@@ -1128,6 +1130,33 @@ describe('国内版 2.5 480p 单档 → service-inference.ai(缺省 /v2,env 可�
         expect(res.status).toBe(400);
         expect(((await res.json()) as { error: { message: string } }).error.message).toContain('不是可出正片');
         expect(svcSubmitCall()).toBeUndefined();
+    });
+
+    it('缺省(未设 SEEDANCE_CN_25_480P_PROVIDER,2026-12-07 起)→ 480p 普通任务走 xinhankr doubao-260628,不打 svcinf、不记映射', async () => {
+        vi.stubEnv('SEEDANCE_CN_25_480P_PROVIDER', '');
+        for (const name of ['seedance2.5-480p', 'seedance2.5-480p-ref']) {
+            mockFetch.mockClear();
+            await submitVideo(
+                makeReq(
+                    name.endsWith('-ref')
+                        ? { model: name, prompt: 'x', images: ['https://e.com/a.png'] }
+                        : { model: name, prompt: 'x' },
+                ),
+            );
+            expect(svcSubmitCall()).toBeUndefined();
+            expect(submitBody().model).toBe('doubao-seedance-2-5-260628');
+        }
+        expect(rememberVolcId).not.toHaveBeenCalled();
+    });
+
+    it('缺省走 xinhankr 时,样片(draft:true)仍走 service-inference.ai(第二步出正片要方舟真号)', async () => {
+        vi.stubEnv('SEEDANCE_CN_25_480P_PROVIDER', '');
+        const res = await submitVideo(makeReq({ model: 'seedance2.5-480p', prompt: 'x', draft: true }));
+        expect(res.status).toBe(200);
+        const body = JSON.parse(String((svcSubmitCall()![1] as RequestInit).body)) as Record<string, unknown>;
+        expect(body.model).toBe('doubao-seedance-2-5-260628-max');
+        expect(body.draft).toBe(true);
+        expect(rememberVolcId).toHaveBeenCalled();
     });
 
     it('未配 SEEDANCE_SVCINF_KEY → 480p 回落 xinhankr doubao-260628(缺 env 不断档)', async () => {
