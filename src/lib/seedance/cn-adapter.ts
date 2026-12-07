@@ -96,6 +96,17 @@ const UPSTREAM_SVCINF_25 = process.env.SEEDANCE_SVCINF_MODEL_25 || 'doubao-seeda
 // 都是 svcinf 的 2.5 -max 套餐,上游同样支持 draft / draft_task,见 seedance-max.md §4)。
 // 2026-10-23 前只认 '2.5',global / promax 客户第二步一律被 400「仅 seedance-2-5 支持」(zhixiangweilai 报障)。
 const DRAFT_TASK_VARIANTS: ReadonlySet<SeedanceVariant> = new Set<SeedanceVariant>(['2.5', 'promax-2.5']);
+/**
+ * 国内版 2.5 480p 普通任务的上游(2026-12-07,operator 指定换回 token.xinhankr):
+ *  - 缺省 'xhk' → xinhankr `doubao-seedance-2-5-260628`(当日真金实测 480p 4s 文生 completed,38830 token,与 svcinf 一致);
+ *  - `SEEDANCE_CN_25_480P_PROVIDER=svcinf` → 切回 service-inference.ai(仍需配 SEEDANCE_SVCINF_KEY),改 env 重建即可,不用发版。
+ * 样片模式不受此开关影响:`draft:true`(样片)与 draft_task(样片出正片)始终走 service-inference.ai ——
+ * 样片必须建在那条线上,第二步才能拿到方舟真号(见 draft-task.ts);xinhankr 出的样片出不了正片。
+ * 在途的 svcinf 任务按 volc_id_map 映射继续轮询,切换不孤儿化。
+ */
+export function cn25480pProvider(): 'xhk' | 'svcinf' {
+    return process.env.SEEDANCE_CN_25_480P_PROVIDER?.trim().toLowerCase() === 'svcinf' ? 'svcinf' : 'xhk';
+}
 /** 国内版 2.5 480p 的 service-inference.ai 配置(lazy 读 env,便于改 key 不重启 + 可测);未配 → null。 */
 export function getSvcinfCnConfig(): SvcinfConfig | null {
     const key = process.env.SEEDANCE_SVCINF_KEY?.trim();
@@ -262,8 +273,8 @@ export const MODEL_MAP: Record<string, SeedanceModelSpec> = {
             ),
         ),
     ),
-    // ── 国内 seedance 2.5(cn):费率独立;720p/1080p 走 pro 版 260801;480p 走 service-inference.ai
-    //    (2026-09-22 起,未配 key 回落 xinhankr doubao-260628,见 UPSTREAM_XHK_25_480P / getSvcinfCnConfig);
+    // ── 国内 seedance 2.5(cn):费率独立;720p/1080p 走 pro 版 261101;480p 2026-12-07 起缺省走 xinhankr
+    //    doubao-260628(09-22 ~ 12-07 走 service-inference.ai;现仅样片模式 / env 切回时走它,见 cn25480pProvider);
     //    4k(2026-11-19 开档)与 720p/1080p 同走 pro 版 260801 ──
     ...Object.fromEntries(
         (['480p', '720p', '1080p', '4k'] as const).flatMap((resolution) =>
@@ -274,7 +285,7 @@ export const MODEL_MAP: Record<string, SeedanceModelSpec> = {
                     ref,
                     variant: '2.5' as const,
                     upstream: resolution === '480p' ? UPSTREAM_XHK_25_480P : UPSTREAM_XHK_25,
-                    // 480p 单档 2026-09-22 起走 service-inference.ai(有 key 才切,见 getSvcinfCnConfig)
+                    // 480p 单档可走 service-inference.ai 的标记;是否真走由 cn25480pProvider / 样片模式在提交时定
                     ...(resolution === '480p'
                         ? { provider: 'svcinf' as const, svcinfModel: UPSTREAM_SVCINF_25_480P }
                         : {}),
@@ -900,6 +911,10 @@ export async function submitVideoWithKey(body: Record<string, unknown>, auth: st
     // 方舟 content 数组),其余字段原样;对客 id 自造火山方舟形号 + volc_id_map 记映射(上游受理号 mvt- +
     // 所用 API 版本),轮询按映射分流。未配 key → 跳过本分支,走各 region 原上游(缺 env 不断档)。
     let svc = map.provider === 'svcinf' ? svcinfConfigForRegion(map.region ?? 'cn', auth) : null;
+    // cn 2.5 480p 普通任务 2026-12-07 起缺省走 xinhankr(见 cn25480pProvider);样片(draft:true)留在 svcinf,
+    // draft_task 在下面的分支里照旧强制 svcinf。global / proMax 线不受影响。
+    if (svc && (map.region ?? 'cn') === 'cn' && !draftRef && body.draft !== true && cn25480pProvider() !== 'svcinf')
+        svc = null;
     let svcModel = map.svcinfModel ?? map.upstream;
     let draftArkId: string | null = null;
     if (draftRef) {
