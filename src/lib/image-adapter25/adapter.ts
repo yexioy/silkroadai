@@ -35,6 +35,7 @@ import { newGenerationId } from '@/lib/image/generation-id';
 import { jsonMaskShapeError, maskDimensionError, maskFormatError, multipartMaskShapeError } from '@/lib/image/mask';
 import { resolveOutputBackground } from '@/lib/image/opacity';
 import { addPartialUsage, takePartialFrames } from '@/lib/image/partial-billing';
+import { fromUrlEligible, takeFromUrl } from '@/lib/image/fromurl';
 import { alignTo16, isAutoSize, officialAutoDims } from '@/lib/image-adapter/auto-size';
 import {
     FAILOVER_MESSAGES,
@@ -699,6 +700,11 @@ async function fetchImageAsB64(
 }
 
 /** 发给上游的模型名:modelMapByQuality(按档位)> modelMap(别名)> 客户模型名。 */
+/** fromurl 直链透传时 callUpstream 返回的是外链而非 b64(图片 b64 不会以 http 开头)。 */
+function isHttpUrl(s: string): boolean {
+    return /^https?:\/\//i.test(s);
+}
+
 function upstreamModel(provider: ImageProvider25, parsed: ParsedRequest): string {
     const q = normQuality25(parsed.quality);
     const byQuality = q === 'xhigh' || q === 'max' ? undefined : provider.modelMapByQuality?.[q];
@@ -713,6 +719,7 @@ async function callUpstream(
     parsed: ParsedRequest,
     n: number,
     auth: string,
+    wantUrl = false,
 ): Promise<UpstreamResult> {
     // 异步任务形上游(providers.ts transport)→ 独立分支;其余 provider 走下面的同步直转,路径不变。
     if (provider.transport?.kind === 'async-task')
@@ -735,7 +742,8 @@ async function callUpstream(
         if (sendSize) f.append('size', sendSize);
         if (sendQuality) f.append('quality', sendQuality);
         if (n > 1) f.append('n', String(n));
-        if (provider.upstreamResponseFormat) f.append('response_format', provider.upstreamResponseFormat);
+        if (wantUrl) f.append('fromurl', 'true');
+        else if (provider.upstreamResponseFormat) f.append('response_format', provider.upstreamResponseFormat);
         for (const [k, v] of Object.entries(parsed.extras)) f.append(k, v);
         for (const img of parsed.images)
             f.append('image', new Blob([new Uint8Array(img.buf)], { type: img.type }), img.name);
@@ -756,7 +764,8 @@ async function callUpstream(
         }
         // 缺省不发 response_format:官方 gpt-image 默认返 b64 且拒收该参数(viper3 官 key 实测 400);
         // 只有声明了 upstreamResponseFormat 的上游才发(yobox26 默认返 url 且 GIF 的 url 形态恒失败)
-        if (provider.upstreamResponseFormat) j.response_format = provider.upstreamResponseFormat;
+        if (wantUrl) j.fromurl = true;
+        else if (provider.upstreamResponseFormat) j.response_format = provider.upstreamResponseFormat;
         upstreamBody = JSON.stringify(j);
         headers['content-type'] = 'application/json';
     }
@@ -809,6 +818,11 @@ async function callUpstream(
     for (const it of rawItems) {
         if (it.b64_json) {
             out.push(it.b64_json);
+            continue;
+        }
+        // fromurl 直链透传:http(s) 外链原样带回(主流程按 isHttpUrl 区分);`data:` 内联等其它形态照旧转 b64
+        if (wantUrl && isHttpUrl(it.url as string)) {
+            out.push(it.url as string);
             continue;
         }
         // 上游 url 一律不外泄(指向上游自家 OSS = 伪装穿帮 + 会过期)→ 拉回转 b64;拉不动算失败
@@ -1065,6 +1079,8 @@ export async function handleAdapter25Image(
     // ---- 2.6 专属字段(frame_count / frame_duration_ms / complexity):其余模型不发上游;校验失败终态 400 ----
     // 伪流式 partial 帧数(/v1 代理经 user 尾标记传来,见 @/lib/image/partial-billing):取出并还原 user,usage 合成后加收。
     const partialFrames = takePartialFrames(parsed.extras);
+    // fromurl 直链透传标记(同样经 user 尾标记传来,见 @/lib/image/fromurl):所有 provider 都要剥,只有 fromUrl 的兑现。
+    const fromUrlRequested = takeFromUrl(parsed.extras);
     const isGpt26 = (GPT_IMAGE_26_MODELS as ReadonlyArray<string>).includes(parsed.model);
     parsed = { ...parsed, extras: pruneGpt26Extras(parsed.extras, isGpt26) };
     // ---- SVG 让路(yieldSvg,官k组):本线出不了 SVG、组里也没有两步流程要的文本渠道 → 503 交给同组直连渠道原生出 ----
@@ -1235,9 +1251,15 @@ export async function handleAdapter25Image(
     // GIF 交付校验(providers.ts gif.verifyRetries):上游偶发把 GIF 交成 PNG / 帧数给少 → 原地重打,仍不过当作没拿到图
     const gifVerifyRetries = gifTarget ? (provider.gif?.verifyRetries ?? 0) : 0;
     const gifExpect = { minFrames: gifRetime ? null : gifFrames, transparent: wantsTransparent };
+    // fromurl 直链透传:只在不需要图字节的请求上兑现(GIF / SVG / 转码 / 透明 / 显式 opaque → 照旧走 b64)
+    const wantUrl =
+        fromUrlRequested &&
+        provider.fromUrl === true &&
+        gifTarget === null &&
+        fromUrlEligible(parsed.extras.output_format, parsed.extras.background);
     const callOnce = async (count: number): Promise<UpstreamResult> => {
         for (let attempt = 0; ; attempt++) {
-            const r = await callUpstream(provider, providerName, mode, parsed, count, auth);
+            const r = await callUpstream(provider, providerName, mode, parsed, count, auth, wantUrl);
             if (!gifVerifyRetries || !Array.isArray(r)) return r;
             const problems = await Promise.all(r.map((b64) => gifDeliveryProblem(b64, gifExpect)));
             const good = r.filter((_, i) => problems[i] === null);
@@ -1316,6 +1338,71 @@ export async function handleAdapter25Image(
             strategy,
             requested: n,
             got: items.length,
+        });
+    }
+
+    // ---- fromurl 直链透传 ----
+    // 全部拿到外链才按外链交付;上游个别张给了 b64 / data:(wantUrl 时混返)→ 把外链拉回,整单退回 b64 流程。
+    const urlDelivery = wantUrl && items.every((it) => isHttpUrl(it.b64_json));
+    if (wantUrl && !urlDelivery) {
+        const converted: typeof items = [];
+        for (const it of items) {
+            if (!isHttpUrl(it.b64_json)) {
+                converted.push(it);
+                continue;
+            }
+            const b64 = await fetchImageAsB64(it.b64_json, providerName, provider.imageFetchHeaders);
+            if (b64) converted.push({ ...it, b64_json: b64 });
+        }
+        if (converted.length === 0) return failover('upstream_error', 'url→b64 fetch failed', 'error');
+        items = converted;
+    }
+    if (urlDelivery) {
+        const urls = items.map((it) => it.b64_json);
+        // 计费口径与 b64 流程一致(优先返回图实际像素)→ 只为量尺寸拉一次首图;外链照样原样交付,不走图床
+        const probe = await fetchImageAsB64(urls[0], providerName, provider.imageFetchHeaders);
+        const actual = probe ? imageDimensions(Buffer.from(probe, 'base64')) : null;
+        const fb = actual ?? dims ?? alignTo16(officialAutoDims(1));
+        if (!actual)
+            console.warn('[image-adapter25] fromurl output dimensions unreadable, billing by fallback size', {
+                provider: providerName,
+                mode,
+                fallback: `${fb.w}x${fb.h}`,
+            });
+        const usage = synthUsage25({
+            mode,
+            w: fb.w,
+            h: fb.h,
+            quality,
+            prompt: parsed.prompt,
+            inputImageDims: parsed.images.map((img) => imageDimensions(img.buf)),
+            imageCount: urls.length,
+            gpt26: isGpt26 ? { gifFrames } : undefined,
+        });
+        addPartialUsage(usage, partialFrames);
+        const ext = /\.(png|jpe?g|webp)(?:$|[?#])/i.exec(urls[0])?.[1]?.toLowerCase();
+        console.log('[image-adapter25] ok', {
+            provider: providerName,
+            model: parsed.model,
+            mode,
+            delivery: 'fromurl',
+            size: `${parsed.size || 'auto'}→${fb.w}x${fb.h}`,
+            quality,
+            n,
+            images: urls.length,
+            pt: usage.input_tokens,
+            ct: usage.output_tokens,
+            ms: Date.now() - started,
+        });
+        return NextResponse.json({
+            created: Math.floor(Date.now() / 1000),
+            // response_url 与 url 同值:上游 fromurl 契约字段,也是 /v1 代理识别「适配器有意透传的外链」的凭据
+            data: items.map((it) => ({ url: it.b64_json, response_url: it.b64_json, generation_id: it.generation_id })),
+            usage,
+            size: `${fb.w}x${fb.h}`,
+            quality,
+            background: 'opaque',
+            output_format: ext === 'jpg' ? 'jpeg' : (ext ?? 'png'),
         });
     }
 

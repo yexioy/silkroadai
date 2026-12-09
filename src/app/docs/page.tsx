@@ -1889,6 +1889,18 @@ curl ${OPENAI_BASE}/images/edits \\
                                     </td>
                                 </tr>
                                 <tr className="border-b border-brand-border">
+                                    <td className="px-4 py-3 font-mono text-xs text-navy align-top">fromurl</td>
+                                    <td className="px-4 py-3 text-ink align-top">—</td>
+                                    <td className="px-4 py-3 text-ink">
+                                        bool,默认 false。传 <code className="font-mono text-xs">true</code> 则不返回
+                                        base64,改为返回图片外链 <code className="font-mono text-xs">data[].url</code>(
+                                        <code className="font-mono text-xs">data[].response_url</code>{' '}
+                                        为同一个链接),省流量、响应更小;文生图 / 图生图通用。显式传{' '}
+                                        <code className="font-mono text-xs">response_format: b64_json</code> 时不生效。
+                                        外链有效期不保证,请尽快下载转存
+                                    </td>
+                                </tr>
+                                <tr className="border-b border-brand-border">
                                     <td className="px-4 py-3 font-mono text-xs text-navy align-top">stream</td>
                                     <td className="px-4 py-3 text-ink align-top">—</td>
                                     <td className="px-4 py-3 text-ink">

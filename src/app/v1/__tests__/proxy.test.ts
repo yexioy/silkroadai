@@ -3298,6 +3298,90 @@ describe('/v1 proxy — 非 Gemini 图片(gpt-image-2)透传整形 + 估算 usag
         expect(data.data[0].b64_json).toBeUndefined(); // b64 换成 url
     });
 
+    // ── fromurl:true(上游 monkeycoding 同名参数)→ 适配器给的上游外链原样透传,不走图床 ──
+    it('fromurl:true → 字段不发上游、user 打 ;sr-fromurl=1;适配器回的外链(response_url===url)原样透传,不拉回不存图床', async () => {
+        const u = 'https://oss.example.com/generated-images/1/a.png';
+        mockFetch.mockResolvedValueOnce(
+            new Response(
+                JSON.stringify({ created: 1, data: [{ url: u, response_url: u }], size: '1024x1024', usage: {} }),
+                { status: 200, headers: { 'content-type': 'application/json' } },
+            ),
+        );
+        const res = await POST(
+            makeReq('/images/generations', { body: { model: 'gpt-image-2', prompt: 'x', fromurl: true, user: 'u1' } }),
+            ctx('images', 'generations'),
+        );
+        expect(res.status).toBe(200);
+        expect(mockFetch).toHaveBeenCalledTimes(1);
+        const sent = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+        expect(sent.fromurl).toBeUndefined();
+        expect(sent.user).toBe('u1;sr-fromurl=1');
+        const data = (await res.json()) as { data: Array<{ url?: string; response_url?: string; b64_json?: string }> };
+        expect(data.data[0].url).toBe(u);
+        expect(data.data[0].response_url).toBe(u);
+        expect(data.data[0].b64_json).toBeUndefined();
+        expect(mockUploadImage).not.toHaveBeenCalled();
+    });
+
+    it('fromurl:true 但渠道回 b64(未兑现直链)→ 图床兜底,url 与 response_url 同为我们的链接', async () => {
+        mockFetch.mockResolvedValueOnce(b64Only200());
+        const res = await POST(
+            makeReq('/images/generations', { body: { model: 'gpt-image-2', prompt: 'x', fromurl: 'true' } }),
+            ctx('images', 'generations'),
+        );
+        const data = (await res.json()) as { data: Array<{ url?: string; response_url?: string; b64_json?: string }> };
+        expect(data.data[0].url).toMatch(/^https:\/\/images\.silkroadai\.io\/gen\//);
+        expect(data.data[0].response_url).toBe(data.data[0].url);
+        expect(data.data[0].b64_json).toBeUndefined();
+    });
+
+    it('fromurl:true + response_format:b64_json → 不生效(与上游一致),不打标记;fromurl + jpeg → 不打标记(要转码)', async () => {
+        mockFetch.mockResolvedValueOnce(b64Only200());
+        const res = await POST(
+            makeReq('/images/generations', {
+                body: { model: 'gpt-image-2', prompt: 'x', fromurl: true, response_format: 'b64_json' },
+            }),
+            ctx('images', 'generations'),
+        );
+        const sent = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+        expect(sent.fromurl).toBeUndefined();
+        expect(sent.user).toBeUndefined();
+        const data = (await res.json()) as { data: Array<{ b64_json?: string; url?: string }> };
+        expect(data.data[0].b64_json).toBe('QUJD');
+        mockFetch.mockReset();
+        mockFetch.mockResolvedValueOnce(b64Only200());
+        await POST(
+            makeReq('/images/generations', {
+                body: { model: 'gpt-image-2', prompt: 'x', fromurl: true, output_format: 'jpeg' },
+            }),
+            ctx('images', 'generations'),
+        );
+        expect(JSON.parse(mockFetch.mock.calls[0][1].body as string).user).toBeUndefined();
+    });
+
+    it('fromurl:true 对 2.5 / 2.6 模型同样打标记', async () => {
+        for (const model of ['gpt-image-2.5-flare', 'gpt-image-2.6-sunburst']) {
+            mockFetch.mockReset();
+            mockFetch.mockResolvedValueOnce(b64Only200());
+            await POST(
+                makeReq('/images/generations', { body: { model, prompt: 'x', fromurl: true } }),
+                ctx('images', 'generations'),
+            );
+            const sent = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+            expect(sent.fromurl).toBeUndefined();
+            expect(sent.user).toBe(';sr-fromurl=1');
+        }
+    });
+
+    it('没传 fromurl:客户自己在 user 里塞 ;sr-fromurl=1 → 被剥;上游回的 url 照旧拉回(不透传)', async () => {
+        mockFetch.mockResolvedValueOnce(b64Only200());
+        await POST(
+            makeReq('/images/generations', { body: { model: 'gpt-image-2', prompt: 'x', user: 'u1;sr-fromurl=1' } }),
+            ctx('images', 'generations'),
+        );
+        expect(JSON.parse(mockFetch.mock.calls[0][1].body as string).user).toBe('u1');
+    });
+
     it('默认(无 response_format)→ 仍返回 b64_json 内联,不存图床(OpenAI 契约,不破坏现有客户)', async () => {
         mockFetch.mockResolvedValueOnce(b64Only200());
         const res = await POST(

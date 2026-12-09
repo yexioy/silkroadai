@@ -2621,6 +2621,99 @@ describe('monkeycoding25 全量线(Go 网关重编码剥 C2PA;xhigh/max 上游�
         expect(p.baseUrl).toBe(IMAGE_PROVIDERS.monkeycoding.baseUrl); // 同一上游的 2.0 / 2.5 两条渠道
     });
 
+    // ── fromurl 直链透传(2026-12-09;代理经 user 尾标记 `;sr-fromurl=1` 传来)──
+    it('fromurl(2.5 / 2.6 两线):上游发 fromurl:true;外链原样回(url + response_url),只为量尺寸拉一次首图,按实际像素计费,user 标记剥净', async () => {
+        for (const [prov, model] of [
+            ['monkeycoding25', 'gpt-image-2.5-flare'],
+            ['monkeycoding26', 'gpt-image-2.6-flare'],
+        ] as const) {
+            expect(IMAGE_PROVIDERS_25[prov].fromUrl).toBe(true);
+            const u = `https://oss.example.com/generated-images/1/${prov}.png`;
+            fetchMock.mockReset();
+            fetchMock.mockImplementation(async (url: string) =>
+                url === u
+                    ? new Response(new Uint8Array(Buffer.from(pngB64(1536, 1024), 'base64')), { status: 200 })
+                    : new Response(JSON.stringify({ created: 1, data: [{ url: u, response_url: u }] }), {
+                          status: 200,
+                          headers: { 'content-type': 'application/json' },
+                      }),
+            );
+            const res = await handleAdapter25Image(
+                jsonReq(`http://portal.test/image-adapter25/${prov}/v1/images/generations`, {
+                    model,
+                    prompt: 'x',
+                    size: '1536x1024',
+                    quality: 'low',
+                    user: 'u1;sr-fromurl=1',
+                }),
+                'generations',
+                prov,
+            );
+            expect(res.status).toBe(200);
+            const sent = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+            expect(sent.fromurl).toBe(true);
+            expect(sent.response_format).toBeUndefined();
+            expect(sent.user).toBe('u1');
+            expect(fetchMock).toHaveBeenCalledTimes(2); // 上游 1 次 + 量尺寸 1 次
+            const body = await res.json();
+            expect(body.data[0].url).toBe(u);
+            expect(body.data[0].response_url).toBe(u);
+            expect(body.data[0].b64_json).toBeUndefined();
+            expect(body.size).toBe('1536x1024');
+            expect(body.output_format).toBe('png');
+            expect(body.usage.output_tokens).toBeGreaterThan(0);
+        }
+    });
+
+    it('fromurl + 透明 / 显式 opaque / jpeg:需要图字节 → 不走直链;无标记 → 行为不变', async () => {
+        for (const extra of [
+            { user: ';sr-fromurl=1', background: 'transparent' },
+            { user: ';sr-fromurl=1', background: 'opaque' },
+            { user: ';sr-fromurl=1', output_format: 'jpeg' },
+            {},
+        ]) {
+            fetchMock.mockReset();
+            okUpstream([pngB64(1024, 1024)]);
+            const res = await gen({ quality: 'low', ...extra });
+            const sent = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+            expect(sent.fromurl).toBeUndefined();
+            expect(sent.user).toBeUndefined();
+            expect(res.status).toBe(200);
+            expect((await res.json()).data[0].b64_json).toBeTruthy();
+        }
+    });
+
+    it('未声明 fromUrl 的 2.5 provider:标记剥掉但不兑现', async () => {
+        const other = Object.keys(IMAGE_PROVIDERS_25).find((k) => {
+            const p = IMAGE_PROVIDERS_25[k];
+            return (
+                !p.fromUrl &&
+                !p.transport &&
+                !p.qualities &&
+                !p.sizes &&
+                !p.modelMap &&
+                !p.upstreamResponseFormat &&
+                p.models.includes('gpt-image-2.5-flare')
+            );
+        }) as string;
+        okUpstream([pngB64(1024, 1024)]);
+        const res = await handleAdapter25Image(
+            jsonReq(`http://portal.test/image-adapter25/${other}/v1/images/generations`, {
+                model: 'gpt-image-2.5-flare',
+                prompt: 'x',
+                size: '1024x1024',
+                quality: 'low',
+                user: 'u1;sr-fromurl=1',
+            }),
+            'generations',
+            other,
+        );
+        expect(res.status).toBe(200);
+        const sent = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        expect(sent.fromurl).toBeUndefined();
+        expect(sent.user).toBe('u1');
+    });
+
     it('xhigh / max 照常打上游、quality 原样透传、按官方 xhigh 3122 / max 7024 计费(上游回显 low + usage 196 被丢弃)', async () => {
         for (const [q, expectTokens] of [
             ['xhigh', 3122],
