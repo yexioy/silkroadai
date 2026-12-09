@@ -4697,8 +4697,8 @@ describe('monkeycoding provider(Go 网关重编码剥 C2PA;2.0 高档非真 high
         expect(body.usage.output_tokens).toBe(officialOutputTokens(1024, 1536, 'low'));
     });
 
-    it('fromurl + 透明 / jpeg:需要图字节 → 不走直链,照旧要 b64_json', async () => {
-        for (const extra of [{ background: 'transparent' }, { output_format: 'jpeg' }]) {
+    it('fromurl + 透明 / 显式 opaque / jpeg:需要图字节 → 不走直链,照旧要 b64_json', async () => {
+        for (const extra of [{ background: 'transparent' }, { background: 'opaque' }, { output_format: 'jpeg' }]) {
             fetchMock.mockReset();
             okUpstream();
             await gen({ quality: 'low', user: ';sr-fromurl=1', ...extra });

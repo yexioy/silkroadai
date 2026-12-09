@@ -61,6 +61,10 @@ export interface ImageProvider25 {
     /** 发给上游的 `response_format`。缺省不发(官方 gpt-image 拒收该参数)。yobox26 的 url 形态对 GIF 恒失败
      *  (等 60–115s 后 503 / 429),所以该线一律要 b64。 */
     upstreamResponseFormat?: 'b64_json';
+    /** true = 上游认 `fromurl: true`(不返 base64,`data[].url` 给它自己的图片外链)且 operator 同意把该外链【原样透传】
+     *  给传了 `fromurl` 的客户(不拉回、不走我们的图床;见 @/lib/image/fromurl)。只在不需要图字节的请求上兑现
+     *  (png 输出、background 缺省 / auto);其余照旧走 b64。monkeycoding 2026-12-09 直打实测。 */
+    fromUrl?: boolean;
     /** 客户【没指定档位】(quality=auto 或不传)时按哪一档计费 + 回显;发给上游的 quality 不变。目前只有 'medium'。
      *  客户显式传的档位一律按所传档计费,不受影响(codexvipc25 / 26:operator 2026-11-30 拍板 auto / 不传按 medium,
      *  传 low 就按 low)。缺省 = auto / 不传按 low。 */
@@ -398,6 +402,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         baseUrl: 'http://47.251.171.153',
         brand: /\bmonkey\s?-?coding\b|\badobe\b|\bfirefly\b/gi,
         models: GPT_IMAGE_25_MODELS,
+        fromUrl: true,
     },
     // monkeycoding26:同一上游的 gpt-image-2.6 两模型(2026-11-11 / 11-12 两轮实测约 100 发,几乎全 200)。
     //  - PNG:与 monkeycoding25 同形 —— 零 C2PA、usage 是 2.0 词表(丢弃自算)、五档延迟都在 26–37s(档位不真,
@@ -415,6 +420,7 @@ export const IMAGE_PROVIDERS_25: Record<string, ImageProvider25> = {
         brand: /\bmonkey\s?-?coding\b|\badobe\b|\bfirefly\b/gi,
         models: GPT_IMAGE_26_MODELS,
         gif: { checkSheet: true, transparent: true, nativeEditsFrames: true, verifyRetries: 2 },
+        fromUrl: true,
     },
     // yobox26:max.yoboxai.com 的 gpt-image-2.6 两模型(与 yobox25 同一把 key sk-qOd3…,该 key 2026-11-16 起只剩 2.6 两个名)。
     // 2026-11-16 实测约 110 发(generations + edits + GIF + SVG):

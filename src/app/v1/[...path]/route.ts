@@ -60,7 +60,7 @@ import {
     type PlaceholderSpec,
 } from '@/lib/image/stream-placeholder';
 import { stripPartialTag, tagPartialFrames } from '@/lib/image/partial-billing';
-import { isFromUrlFlag, stripFromUrlTag, tagFromUrl } from '@/lib/image/fromurl';
+import { fromUrlEligible, isFromUrlFlag, stripFromUrlTag, tagFromUrl } from '@/lib/image/fromurl';
 import {
     collapseImageSse,
     createNativePartialSink,
@@ -2091,7 +2091,7 @@ async function settleEarlyImageError(work: Promise<NextResponse>, graceMs: numbe
 /** `fromurl: true`(上游 monkeycoding 同名参数,@/lib/image/fromurl):客户要图片外链而不是 base64。
  *  显式 `response_format: b64_json` 时不生效(与上游行为一致)。返回 { requested, passthrough }:
  *  - requested:按 url 形态交付(`data[].url` + `data[].response_url`),适配器没给外链的张存我们图床兜底;
- *  - passthrough:请求不需要图字节(非 jpeg/webp 转码、非透明、非 gif/svg)→ 给上游请求打标记,
+ *  - passthrough:请求不需要图字节(fromUrlEligible:png 输出、background 缺省 / auto)→ 给上游请求打标记,
  *    声明了 fromUrl 的适配器 provider 直接回上游外链,代理原样透传、不走图床。 */
 function resolveFromUrl(
     flag: unknown,
@@ -2103,14 +2103,7 @@ function resolveFromUrl(
         .trim()
         .toLowerCase();
     const requested = isFromUrlFlag(flag) && rf !== 'b64_json';
-    const of = String(outputFormat ?? '')
-        .trim()
-        .toLowerCase();
-    const bg = String(background ?? '')
-        .trim()
-        .toLowerCase();
-    const passthrough = requested && (of === '' || of === 'png') && bg !== 'transparent';
-    return { requested, passthrough };
+    return { requested, passthrough: requested && fromUrlEligible(outputFormat, background) };
 }
 
 /** partial_images(官方 0-3)→ 整数;非法 / 缺省 → 0。 */

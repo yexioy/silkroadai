@@ -25,7 +25,7 @@ import { stripAdobeImageMetadataB64 } from '@/lib/proxy/image-metadata';
 import { encodeQuality, transcodeB64, transcodeTargetOf } from '@/lib/image/transcode';
 import { newGenerationId } from '@/lib/image/generation-id';
 import { addPartialUsage, takePartialFrames } from '@/lib/image/partial-billing';
-import { takeFromUrl } from '@/lib/image/fromurl';
+import { fromUrlEligible, takeFromUrl } from '@/lib/image/fromurl';
 import { type AsyncTaskTransport, IMAGE_PROVIDERS, type ImageProvider } from './providers';
 import {
     FAILOVER_MESSAGES,
@@ -1005,8 +1005,7 @@ export async function handleAdapterImage(
     const wantUrl =
         fromUrlRequested &&
         provider.fromUrl === true &&
-        !wantsTransparent &&
-        !transcodeTargetOf(parsed.extras.output_format);
+        fromUrlEligible(parsed.extras.output_format, parsed.extras.background);
     const fanoutRound = (count: number) =>
         Promise.all(
             Array.from({ length: count }, () => callUpstreamOnce(provider, providerName, mode, parsed, auth, wantUrl)),

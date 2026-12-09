@@ -1,11 +1,18 @@
 import { describe, expect, it } from 'vitest';
-import { isFromUrlFlag, stripFromUrlTag, tagFromUrl, takeFromUrl } from '../fromurl';
+import { fromUrlEligible, isFromUrlFlag, stripFromUrlTag, tagFromUrl, takeFromUrl } from '../fromurl';
 import { tagPartialFrames, takePartialFrames } from '../partial-billing';
 
 describe('fromurl 直链透传标记', () => {
     it('isFromUrlFlag:true / "true" / "1" / 1 才算', () => {
         for (const v of [true, 'true', 'TRUE', ' 1 ', 1]) expect(isFromUrlFlag(v)).toBe(true);
         for (const v of [false, 'false', '', '0', null, undefined, 0, {}]) expect(isFromUrlFlag(v)).toBe(false);
+    });
+
+    it('fromUrlEligible:png / 缺省输出 + background 缺省 / auto 才透传', () => {
+        expect(fromUrlEligible(undefined, undefined)).toBe(true);
+        expect(fromUrlEligible('PNG', 'auto')).toBe(true);
+        for (const of of ['jpeg', 'webp', 'gif', 'svg']) expect(fromUrlEligible(of, '')).toBe(false);
+        for (const bg of ['transparent', 'opaque']) expect(fromUrlEligible('', bg)).toBe(false);
     });
 
     it('tag 幂等,strip 剥净(含客户伪造的重复标记)', () => {

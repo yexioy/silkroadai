@@ -20,6 +20,19 @@ export function isFromUrlFlag(v: unknown): boolean {
     return s === 'true' || s === '1';
 }
 
+/** 直链透传只在【不需要图字节】的请求上兑现:png(或缺省)输出,且 background 缺省 / auto。
+ *  jpeg / webp 要服务端转码、gif / svg 要后处理、transparent 要校验 alpha、显式 opaque 要按像素压平 → 这些照旧走 b64。
+ *  代理(决定打不打标记)与两个适配器(二次把关)共用同一判定。 */
+export function fromUrlEligible(outputFormat: unknown, background: unknown): boolean {
+    const of = String(outputFormat ?? '')
+        .trim()
+        .toLowerCase();
+    const bg = String(background ?? '')
+        .trim()
+        .toLowerCase();
+    return (of === '' || of === 'png') && (bg === '' || bg === 'auto');
+}
+
 /** 去掉 user 尾部的标记(客户自己塞的也剥)。 */
 export function stripFromUrlTag(user: string): string {
     let u = user;

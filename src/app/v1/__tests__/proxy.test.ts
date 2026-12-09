@@ -3359,6 +3359,20 @@ describe('/v1 proxy — 非 Gemini 图片(gpt-image-2)透传整形 + 估算 usag
         expect(JSON.parse(mockFetch.mock.calls[0][1].body as string).user).toBeUndefined();
     });
 
+    it('fromurl:true 对 2.5 / 2.6 模型同样打标记', async () => {
+        for (const model of ['gpt-image-2.5-flare', 'gpt-image-2.6-sunburst']) {
+            mockFetch.mockReset();
+            mockFetch.mockResolvedValueOnce(b64Only200());
+            await POST(
+                makeReq('/images/generations', { body: { model, prompt: 'x', fromurl: true } }),
+                ctx('images', 'generations'),
+            );
+            const sent = JSON.parse(mockFetch.mock.calls[0][1].body as string);
+            expect(sent.fromurl).toBeUndefined();
+            expect(sent.user).toBe(';sr-fromurl=1');
+        }
+    });
+
     it('没传 fromurl:客户自己在 user 里塞 ;sr-fromurl=1 → 被剥;上游回的 url 照旧拉回(不透传)', async () => {
         mockFetch.mockResolvedValueOnce(b64Only200());
         await POST(
