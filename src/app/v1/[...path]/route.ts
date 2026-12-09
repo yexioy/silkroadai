@@ -60,6 +60,7 @@ import {
     type PlaceholderSpec,
 } from '@/lib/image/stream-placeholder';
 import { stripPartialTag, tagPartialFrames } from '@/lib/image/partial-billing';
+import { isFromUrlFlag, stripFromUrlTag, tagFromUrl } from '@/lib/image/fromurl';
 import {
     collapseImageSse,
     createNativePartialSink,
@@ -2001,7 +2002,8 @@ function normalizeGptImageJson(body: JsonRecord): void {
     delete body.response_format;
     delete body.stream;
     delete body.partial_images;
-    if (typeof body.user === 'string') body.user = stripPartialTag(body.user); // 计费标记只能由代理打
+    delete body.fromurl; // 直链透传改走 user 尾标记(@/lib/image/fromurl),未知字段不发上游
+    if (typeof body.user === 'string') body.user = stripFromUrlTag(stripPartialTag(body.user)); // 内部标记只能由代理打
     const vm = typeof body.model === 'string' ? gptImageVariant(body.model) : null;
     if (vm) {
         body.model = vm.base;
@@ -2023,8 +2025,9 @@ function normalizeGptImageForm(form: FormData): void {
     form.delete('response_format');
     form.delete('stream');
     form.delete('partial_images');
+    form.delete('fromurl'); // 直链透传改走 user 尾标记(@/lib/image/fromurl),未知字段不发上游
     const user = form.get('user');
-    if (typeof user === 'string') form.set('user', stripPartialTag(user)); // 计费标记只能由代理打
+    if (typeof user === 'string') form.set('user', stripFromUrlTag(stripPartialTag(user))); // 内部标记只能由代理打
     const vm = gptImageVariant(String(form.get('model') ?? ''));
     if (vm) {
         form.set('model', vm.base);
@@ -2083,6 +2086,31 @@ async function settleEarlyImageError(work: Promise<NextResponse>, graceMs: numbe
     } finally {
         clearTimeout(timer);
     }
+}
+
+/** `fromurl: true`(上游 monkeycoding 同名参数,@/lib/image/fromurl):客户要图片外链而不是 base64。
+ *  显式 `response_format: b64_json` 时不生效(与上游行为一致)。返回 { requested, passthrough }:
+ *  - requested:按 url 形态交付(`data[].url` + `data[].response_url`),适配器没给外链的张存我们图床兜底;
+ *  - passthrough:请求不需要图字节(非 jpeg/webp 转码、非透明、非 gif/svg)→ 给上游请求打标记,
+ *    声明了 fromUrl 的适配器 provider 直接回上游外链,代理原样透传、不走图床。 */
+function resolveFromUrl(
+    flag: unknown,
+    responseFormat: unknown,
+    outputFormat: unknown,
+    background: unknown,
+): { requested: boolean; passthrough: boolean } {
+    const rf = String(responseFormat ?? '')
+        .trim()
+        .toLowerCase();
+    const requested = isFromUrlFlag(flag) && rf !== 'b64_json';
+    const of = String(outputFormat ?? '')
+        .trim()
+        .toLowerCase();
+    const bg = String(background ?? '')
+        .trim()
+        .toLowerCase();
+    const passthrough = requested && (of === '' || of === 'png') && bg !== 'transparent';
+    return { requested, passthrough };
 }
 
 /** partial_images(官方 0-3)→ 整数;非法 / 缺省 → 0。 */
@@ -2695,6 +2723,7 @@ async function reshapeOpenAiImageResponse(
     transcodeTo: TranscodeTarget | null = null,
     echo: ImageEchoFields | null = null,
     transcodeCompression?: number,
+    fromUrl = false,
 ): Promise<NextResponse> {
     const text = await upstream.text();
     const headers = new Headers();
@@ -2757,6 +2786,8 @@ async function reshapeOpenAiImageResponse(
     if (echo?.gptDefaults && req) {
         for (const it of data) {
             if (!it.b64_json && typeof it.url === 'string' && it.url) {
+                // fromurl 直链透传:适配器有意给的上游外链(response_url 与 url 同值是它的凭据)→ 原样交付,不拉回
+                if (fromUrl && it.response_url === it.url) continue;
                 const stripped = await fetchStrippedImage(it.url);
                 if (stripped) {
                     it.b64_json = stripped.toString('base64');
@@ -2844,6 +2875,7 @@ async function reshapeOpenAiImageResponse(
             const stored = await storeGeneratedImage(req, Buffer.from(b64, 'base64'), imgMime, b64);
             const d: JsonRecord = { ...item, url: stored.url };
             delete d.b64_json;
+            if (fromUrl) d.response_url = stored.url; // fromurl 契约字段;渠道没给直链时图床兜底,字段形态一致
             newData.push(d);
             if (stored.ossFallback) headers.set('X-Silkroadai-Oss-Fallback', 'yes');
             if (stored.r2Fallback) headers.set('X-Silkroadai-R2-Fallback', 'yes');
@@ -2926,6 +2958,7 @@ async function handleImagesDalle(
                 let transcodeCompression: number | undefined;
                 let wantStream = false;
                 let partialImages = 0;
+                let fromUrl = { requested: false, passthrough: false };
                 if (isGptImageModel(model)) {
                     wantStream = String(form.get('stream') ?? '').toLowerCase() === 'true';
                     // 严格模式(opt-in):先按 Azure 标准校验 output_format/background/size,不合规 → 400
@@ -3012,7 +3045,14 @@ async function handleImagesDalle(
                     transcodeCompression =
                         Number.isFinite(c) && String(form.get('output_compression') ?? '') !== '' ? c : undefined;
                     partialImages = parsePartialImages(form.get('partial_images'));
+                    fromUrl = resolveFromUrl(
+                        form.get('fromurl'),
+                        form.get('response_format'),
+                        form.get('output_format'),
+                        form.get('background'),
+                    );
                     normalizeGptImageForm(form);
+                    if (fromUrl.passthrough) form.set('user', tagFromUrl(String(form.get('user') ?? '')));
                     sizeRaw = String(form.get('size') ?? '');
                     const gif26 = isGptImage26Gif(model, String(form.get('output_format') ?? ''));
                     if (gif26 && wantStream) return gifStreamError(cap);
@@ -3068,10 +3108,11 @@ async function handleImagesDalle(
                             sizeRaw,
                             cap,
                             req,
-                            isGptImageModel(model) && wantHostedUrl,
+                            isGptImageModel(model) && (wantHostedUrl || fromUrl.requested),
                             transcodeTo,
                             echo,
                             transcodeCompression,
+                            fromUrl.requested,
                         );
                     } catch (e) {
                         if (e instanceof SvgAuthorError)
@@ -3157,6 +3198,7 @@ async function handleImagesDalle(
                 let transcodeCompression: number | undefined;
                 let wantStream = false;
                 let partialImages = 0;
+                let fromUrl = { requested: false, passthrough: false };
                 const seedream = isSeedreamModel(model);
                 if (seedream) {
                     // 缺省 = url(上游 / 火山默认;客户显式 b64_json 才内联)→ 适配器恒返 b64,回程存图床换 url。
@@ -3241,7 +3283,9 @@ async function handleImagesDalle(
                     transcodeCompression =
                         typeof body.output_compression === 'number' ? body.output_compression : undefined;
                     partialImages = parsePartialImages(body.partial_images);
+                    fromUrl = resolveFromUrl(body.fromurl, body.response_format, body.output_format, body.background);
                     normalizeGptImageJson(body);
+                    if (fromUrl.passthrough) body.user = tagFromUrl(typeof body.user === 'string' ? body.user : '');
                     sizeRaw = typeof body.size === 'string' ? body.size : '';
                     const gif26 = isGptImage26Gif(
                         model,
@@ -3293,10 +3337,11 @@ async function handleImagesDalle(
                             sizeRaw,
                             cap,
                             req,
-                            (isGptImageModel(model) || seedream) && wantHostedUrl,
+                            (isGptImageModel(model) || seedream) && (wantHostedUrl || fromUrl.requested),
                             transcodeTo,
                             echo,
                             transcodeCompression,
+                            fromUrl.requested,
                         );
                     } catch (e) {
                         if (e instanceof SvgAuthorError)

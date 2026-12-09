@@ -4648,6 +4648,103 @@ describe('monkeycoding provider(Go 网关重编码剥 C2PA;2.0 高档非真 high
         expect(body.usage.output_tokens).toBe(officialOutputTokens(1086, 1448, 'low'));
     });
 
+    // ── fromurl 直链透传(2026-12-09;代理经 user 尾标记 `;sr-fromurl=1` 传来)──
+    const urlUpstream = (u = 'https://oss.example.com/generated-images/1/a.png') =>
+        fetchMock.mockImplementation(
+            async () =>
+                new Response(JSON.stringify({ created: 1, data: [{ url: u, response_url: u }] }), {
+                    status: 200,
+                    headers: { 'content-type': 'application/json' },
+                }),
+        );
+
+    it('fromurl:上游发 fromurl:true、不发 response_format;外链原样回(url + response_url),不拉图,按请求尺寸计费,user 标记剥净', async () => {
+        expect(IMAGE_PROVIDERS.monkeycoding.fromUrl).toBe(true);
+        urlUpstream();
+        const res = await gen({ quality: 'low', user: 'u1;sr-fromurl=1' });
+        expect(res.status).toBe(200);
+        expect(fetchMock).toHaveBeenCalledTimes(1); // 只有上游那一次,没有拉图
+        const sent = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        expect(sent.fromurl).toBe(true);
+        expect(sent.response_format).toBeUndefined();
+        expect(sent.user).toBe('u1');
+        const body = await res.json();
+        expect(body.data).toHaveLength(1);
+        expect(body.data[0].url).toBe('https://oss.example.com/generated-images/1/a.png');
+        expect(body.data[0].response_url).toBe(body.data[0].url);
+        expect(body.data[0].b64_json).toBeUndefined();
+        expect(body.size).toBe('1024x1024');
+        expect(body.output_format).toBe('png');
+        expect(body.usage.output_tokens).toBe(officialOutputTokens(1024, 1024, 'low'));
+    });
+
+    it('fromurl + size=auto:只为量尺寸拉一次首图,仍交付上游外链,按实际像素计费', async () => {
+        const u = 'https://oss.example.com/generated-images/1/b.png';
+        fetchMock.mockImplementation(async (url: string) =>
+            url === u
+                ? new Response(new Uint8Array(Buffer.from(pngB64(1024, 1536), 'base64')), { status: 200 })
+                : new Response(JSON.stringify({ created: 1, data: [{ url: u, response_url: u }] }), {
+                      status: 200,
+                      headers: { 'content-type': 'application/json' },
+                  }),
+        );
+        const res = await gen({ size: 'auto', quality: 'low', user: ';sr-fromurl=1' });
+        expect(res.status).toBe(200);
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).user).toBeUndefined();
+        const body = await res.json();
+        expect(body.data[0].url).toBe(u);
+        expect(body.size).toBe('1024x1536');
+        expect(body.usage.output_tokens).toBe(officialOutputTokens(1024, 1536, 'low'));
+    });
+
+    it('fromurl + 透明 / jpeg:需要图字节 → 不走直链,照旧要 b64_json', async () => {
+        for (const extra of [{ background: 'transparent' }, { output_format: 'jpeg' }]) {
+            fetchMock.mockReset();
+            okUpstream();
+            await gen({ quality: 'low', user: ';sr-fromurl=1', ...extra });
+            const sent = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+            expect(sent.fromurl).toBeUndefined();
+            expect(sent.response_format).toBe('b64_json');
+        }
+    });
+
+    it('无标记 → 行为不变(b64_json);上游在 fromurl 下回 b64 → 按 b64 交付', async () => {
+        okUpstream();
+        const plain = await gen({ quality: 'low' });
+        expect(JSON.parse(fetchMock.mock.calls[0][1].body as string).response_format).toBe('b64_json');
+        expect((await plain.json()).data[0].b64_json).toBeTruthy();
+        fetchMock.mockReset();
+        okUpstream();
+        const res = await gen({ quality: 'low', user: ';sr-fromurl=1' });
+        const body = await res.json();
+        expect(body.data[0].b64_json).toBeTruthy();
+        expect(body.data[0].url).toBeUndefined();
+    });
+
+    it('未声明 fromUrl 的 provider:标记剥掉但不兑现(照旧 b64_json,user 不带标记)', async () => {
+        const other = Object.keys(IMAGE_PROVIDERS).find((k) => {
+            const p = IMAGE_PROVIDERS[k];
+            return p.openAllTiers && !p.fromUrl && !p.transport && !p.upstreamUrlResponse && !p.sizes;
+        }) as string;
+        okUpstream();
+        const res = await handleAdapterImage(
+            jsonReq(`http://portal.test/image-adapter/${other}/v1/images/generations`, {
+                model: 'gpt-image-2',
+                prompt: 'x',
+                size: '1024x1024',
+                quality: 'low',
+                user: 'u1;sr-fromurl=1',
+            }),
+            'generations',
+            other,
+        );
+        expect(res.status).toBe(200);
+        const sent = JSON.parse(fetchMock.mock.calls[0][1].body as string);
+        expect(sent.fromurl).toBeUndefined();
+        expect(sent.response_format).toBe('b64_json');
+        expect(sent.user).toBe('u1');
+    });
+
     it('透明请求放行且 background=transparent 透传进上游 body(实测真 RGBA,靠交付前 alpha 校验兜底)', async () => {
         okUpstream();
         const res = await gen({ background: 'transparent', quality: 'low' });

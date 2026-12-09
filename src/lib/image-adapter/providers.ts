@@ -79,6 +79,11 @@ export interface ImageProvider {
      *  一波 3K-4K 突发时,上游记完账到我方收完 ~20MB b64 体 p50 43s / max 101s(上游后台不计这段),
      *  而缺省 url 指向 Firefly S3 加速域,server2 直拉 1.3MB 0.2s。 */
     upstreamUrlResponse?: boolean;
+    /** true = 上游认 `fromurl: true`(不返 base64,`data[].url` 给它自己的图片外链)且 operator 同意把该外链
+     *  【原样透传】给传了 `fromurl` 的客户(不拉回、不走我们的图床;见 @/lib/image/fromurl)。
+     *  只在不需要图字节的请求上兑现(非透明、非 jpeg/webp 转码);其余照旧走 b64。monkeycoding 2026-12-09 直打实测:
+     *  generations JSON / edits multipart 都认,外链在阿里云 OSS,显式 `response_format: b64_json` 时仍返 b64。 */
+    fromUrl?: boolean;
 }
 
 /** 异步任务形上游的传输描述(2026-10-15 为 suduma 引入)。提交与轮询都带 new-api 透传来的 Authorization。 */
@@ -716,5 +721,6 @@ export const IMAGE_PROVIDERS: Record<string, ImageProvider> = {
         baseUrl: 'http://47.251.171.153',
         brand: /\bmonkey\s?-?coding\b|\badobe\b|\bfirefly\b/gi,
         openAllTiers: true,
+        fromUrl: true,
     },
 };

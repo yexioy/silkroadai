@@ -35,6 +35,7 @@ import { newGenerationId } from '@/lib/image/generation-id';
 import { jsonMaskShapeError, maskDimensionError, maskFormatError, multipartMaskShapeError } from '@/lib/image/mask';
 import { resolveOutputBackground } from '@/lib/image/opacity';
 import { addPartialUsage, takePartialFrames } from '@/lib/image/partial-billing';
+import { takeFromUrl } from '@/lib/image/fromurl';
 import { alignTo16, isAutoSize, officialAutoDims } from '@/lib/image-adapter/auto-size';
 import {
     FAILOVER_MESSAGES,
@@ -1065,6 +1066,7 @@ export async function handleAdapter25Image(
     // ---- 2.6 专属字段(frame_count / frame_duration_ms / complexity):其余模型不发上游;校验失败终态 400 ----
     // 伪流式 partial 帧数(/v1 代理经 user 尾标记传来,见 @/lib/image/partial-billing):取出并还原 user,usage 合成后加收。
     const partialFrames = takePartialFrames(parsed.extras);
+    takeFromUrl(parsed.extras); // fromurl 直链透传标记(@/lib/image/fromurl):本适配器不兑现,只剥掉不让它进上游 user
     const isGpt26 = (GPT_IMAGE_26_MODELS as ReadonlyArray<string>).includes(parsed.model);
     parsed = { ...parsed, extras: pruneGpt26Extras(parsed.extras, isGpt26) };
     // ---- SVG 让路(yieldSvg,官k组):本线出不了 SVG、组里也没有两步流程要的文本渠道 → 503 交给同组直连渠道原生出 ----
