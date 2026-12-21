@@ -15,6 +15,9 @@ describe('normalizeArkModel', () => {
         expect(normalizeArkModel('DOUBAO-SEEDANCE-2-0-FAST-260128')).toBe('seedance-2-0-fast');
         expect(normalizeArkModel('doubao-seedance-2-0-mini-260615')).toBe('seedance-2-0-mini');
         expect(normalizeArkModel('doubao-seedance-2-5-260628')).toBe('seedance-2-5');
+        expect(normalizeArkModel('doubao-seedance-2-6-261215', true)).toBe('doubao-seedance-2.6');
+        expect(normalizeArkModel('doubao-seedance-2-6-261215')).toBe('doubao-seedance-2.6');
+        expect(arkModelEcho('doubao-seedance-2.6')).toBe('doubao-seedance-2-6-261215');
         expect(normalizeArkModel('SEEDANCE-2.5')).toBe('seedance-2-5');
         // 2.5 flash(2026-11-19):带日期后缀的方舟 id / 无后缀 / 点分简写都归一到 seedance-2-5-flash
         expect(normalizeArkModel('doubao-seedance-2-5-flash-261115')).toBe('seedance-2-5-flash');

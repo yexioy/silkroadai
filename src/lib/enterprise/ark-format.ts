@@ -15,11 +15,16 @@
  *  - model 用火山 id(doubao-seedance-2-0-260128 等)。
  */
 
+import { VOLC_26, VOLC_MODELS } from '@/lib/seedance/volc-models';
+
 /** 火山 model id ↔ 我们内部归一短名。key 小写匹配。 */
 const ARK_TO_INTERNAL: Record<string, string> = {
     'doubao-seedance-2-0-260128': 'seedance-2-0',
     'doubao-seedance-2-0-fast-260128': 'seedance-2-0-fast',
     'doubao-seedance-2-0-mini-260615': 'seedance-2-0-mini',
+    // 2.6 只在火山渠道提供。列表筛选与提交共用归一规则，权限由 resolveEnterpriseAuth 校验。
+    [VOLC_MODELS[VOLC_26].upstream]: VOLC_26,
+    [VOLC_26]: VOLC_26,
     // 国内版 seedance 2.5(2026-08-07)
     'doubao-seedance-2-5-260628': 'seedance-2-5',
     'doubao-seedance-2-5': 'seedance-2-5',
@@ -50,11 +55,7 @@ const INTERNAL_TO_ARK: Record<string, string> = {
     'seedance-2-0-promax-fast': 'byteplus/seedance-2.0-fast',
     'seedance-2-0-promax-mini': 'byteplus/seedance-2.0-mini',
     'seedance-2-5-promax': 'byteplus/seedance-2.5',
-    // volc 渠道:对客一律回显火山原生 id(该渠道的卖点就是原生形态)
-    'doubao-seedance-2.0': 'doubao-seedance-2-0-260128',
-    'doubao-seedance-2.0-fast': 'doubao-seedance-2-0-fast-260128',
-    'doubao-seedance-2.0-mini': 'doubao-seedance-2-0-mini-260615',
-    'doubao-seedance-2.5': 'doubao-seedance-2-5-260628',
+    ...Object.fromEntries(Object.entries(VOLC_MODELS).map(([id, spec]) => [id, spec.upstream])),
 };
 
 /**
@@ -64,12 +65,9 @@ const INTERNAL_TO_ARK: Record<string, string> = {
  * 靠调用方凭据区分(见 keys.ts 的 callerHasVolc)。volc 卖的是「原生火山」,
  * 客户本来就该能直接用上游原生名,不该被迫改成我们发明的点分名。
  */
-const ARK_TO_VOLC: Record<string, string> = {
-    'doubao-seedance-2-0-260128': 'doubao-seedance-2.0',
-    'doubao-seedance-2-0-fast-260128': 'doubao-seedance-2.0-fast',
-    'doubao-seedance-2-0-mini-260615': 'doubao-seedance-2.0-mini',
-    'doubao-seedance-2-5-260628': 'doubao-seedance-2.5',
-};
+const ARK_TO_VOLC: Record<string, string> = Object.fromEntries(
+    Object.entries(VOLC_MODELS).map(([id, spec]) => [spec.upstream, id]),
+);
 
 /** 火山/别名 model → 内部归一名;认不出的原样返回(交给后续 model_not_found)。
  *  `callerIsVolc` 时优先按火山渠道解释(原生 id 直接可用)。 */

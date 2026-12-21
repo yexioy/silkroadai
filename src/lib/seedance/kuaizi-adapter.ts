@@ -20,7 +20,7 @@
  *    `ai_openapi/` + 上游 task id,**泄露中间商**)→ 优先 video_url,缺失才兜底 kz_video_url。
  *  - 上游会用【非 2xx + body 带 status:failed】传递已失败任务(2026-09-11 实测,方舟 InternalServiceError)
  *    → 带 status 的 body 按任务态处理,不当不透明错误一直挂着。
- *  - 无取消端点。
+ *  - 2.6 支持 DELETE 取消尚在排队的任务，运行中返回 409。
  *  - 样片出正片(draft_task):方舟真号 = 轮询体 `vendor_task_id`(cgt-),见 fetchKuaiziVendorTaskId。
  *
  * env(lazy 读):ENTERPRISE_KUAIZI_BASE_URL(缺省 https://aiopenapi.kuaizi.cn)/ ENTERPRISE_KUAIZI_KEY(kz-…)。
@@ -140,6 +140,21 @@ async function fetchTask(cfg: KuaiziConfig, upstreamId: string): Promise<{ http:
         signal: AbortSignal.timeout(20000),
     });
     return { http: r.status, text: await r.text() };
+}
+
+// DELETE 对已完成任务会直接删除结果。先确认仍在排队，避免本地状态滞后时丢失结算依据。
+export async function cancelQueuedKuaiziTask(cfg: KuaiziConfig, upstreamId: string): Promise<number> {
+    const { http, text } = await fetchTask(cfg, upstreamId);
+    if (http !== 200) return 502;
+    const task = JSON.parse(text) as { status?: string };
+    if (task.status !== 'queued') return 409;
+    const r = await fetch(`${cfg.base}${TASKS_PATH}/${encodeURIComponent(upstreamId)}`, {
+        method: 'DELETE',
+        headers: { Authorization: `Bearer ${cfg.key}` },
+        signal: AbortSignal.timeout(15000),
+    });
+    await r.body?.cancel();
+    return r.ok ? 204 : r.status === 409 ? 409 : 502;
 }
 
 /**

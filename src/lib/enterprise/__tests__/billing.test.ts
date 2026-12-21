@@ -34,6 +34,39 @@ beforeEach(() => {
     db.enterpriseGlobalDiscount.findUnique.mockResolvedValue(null); // 默认无全局折扣
 });
 
+describe('火山 2.6 与 2.5 同价', () => {
+    it.each([
+        ['720p', 70, 42],
+        ['1080p', 77, 46],
+        ['4k', 31, 19],
+    ] as const)('%s 按实际 token 使用 2.5 的对应价和协议折扣', async (resolution, plain, video) => {
+        db.enterpriseModelDiscount.findUnique.mockResolvedValue({ discount: '0.8' });
+        db.seedanceVideoTask.updateMany.mockResolvedValue({ count: 1 });
+        applyLedgerEntry.mockResolvedValue({ balance_after: { toFixed: () => '0.00' } });
+        for (const hasVideo of [false, true]) {
+            db.seedanceVideoTask.findUnique.mockResolvedValue({
+                id: 'cgt-26',
+                user_id: 'u1',
+                tenant_id: null,
+                tier: ENTERPRISE_TIER,
+                model: 'doubao-seedance-2.6',
+                resolution,
+                has_video: hasVideo,
+                tokens: BigInt(500000),
+                billed: false,
+                status: 'completed',
+            });
+            const r = await chargeEnterpriseVideoTask('cgt-26');
+            expect(r.costCny).toBeCloseTo((hasVideo ? video : plain) * 0.5 * 0.8, 6);
+            expect(db.enterpriseModelDiscount.findUnique).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    where: { user_id_region_variant: { user_id: 'u1', region: 'volc', variant: '2.5' } },
+                }),
+            );
+        }
+    });
+});
+
 describe('computeEnterpriseCostCny', () => {
     it('无覆盖 → 官方价 × 标准折扣 0.85(720p 无视频 46×0.85=¥39.1/1M)', async () => {
         expect(await computeEnterpriseCostCny('u1', 1_000_000, '720p', false)).toBeCloseTo(39.1, 4);
