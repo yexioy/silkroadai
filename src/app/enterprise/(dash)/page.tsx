@@ -220,7 +220,8 @@ export default async function EnterpriseOverviewPage() {
                     <div>
                         <dt className="inline font-medium text-gray-800">模型:</dt>{' '}
                         <dd className="inline">
-                            seedance-2-0 / seedance-2-0-fast / seedance-2-0-mini(+ -global / -promax 版本)
+                            seedance-2-0 / seedance-2-0-fast / seedance-2-0-mini / seedance-2-5 等。火山渠道 2.6 请用
+                            doubao-seedance-2-6-261215。
                         </dd>
                     </div>
                 </dl>

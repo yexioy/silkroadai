@@ -223,8 +223,8 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                     </li>
                     <li>
                         <b>480p 与 720p 同费率</b>(单价一样,但 token 量 ∝ 像素,480p 整条约为 720p 的一半价)。
-                        国内版(seedance-2-0 系 / seedance-2-5)/ 火山渠道 / 海外版(global)支持 480p;海外版proMax 上游无
-                        480p。
+                        国内版(seedance-2-0 系 / seedance-2-5)/ 火山渠道(2.6 除外) / 海外版(global)支持
+                        480p;海外版proMax 上游无 480p。
                     </li>
                     <li>「含视频输入」(参考视频)费率更低,但输入视频的时长也计入 token。图片参考不额外计 token。</li>
                     <li>生成失败不计费。提交时按预估价校验余额,不足返回 402(不会透支)。</li>
@@ -337,7 +337,8 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                                 <Td>是</Td>
                                 <Td>
                                     seedance-2-0 / seedance-2-0-fast / seedance-2-0-mini / seedance-2-5 /
-                                    seedance-2-5-flash(大小写不敏感)
+                                    seedance-2-5-flash(大小写不敏感)。火山渠道 2.6 使用{' '}
+                                    <Code>doubao-seedance-2-6-261215</Code>，参数和价格见第 5 节。
                                 </Td>
                             </tr>
                             <tr>
@@ -346,7 +347,7 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                                 </Td>
                                 <Td>string</Td>
                                 <Td>是</Td>
-                                <Td>文本描述</Td>
+                                <Td>文本描述。2.6 仅使用音频参考时可省略。</Td>
                             </tr>
                             <tr>
                                 <Td>
@@ -355,8 +356,8 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                                 <Td>string</Td>
                                 <Td>否</Td>
                                 <Td>
-                                    480p / 720p(默认)/ 1080p / 4k(4k 仅 seedance-2-0 / seedance-2-5 及其 global
-                                    版;seedance-2-5-flash 仅 480p / 720p;480p 与 720p 同费率)
+                                    480p / 720p(默认)/ 1080p / 4k(4k 支持 seedance-2-0 / seedance-2-5 及其 global
+                                    版，以及火山 2.6。seedance-2-5-flash 仅 480p / 720p，火山 2.6 不支持 480p)
                                 </Td>
                             </tr>
                             <tr>
@@ -366,8 +367,8 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                                 <Td>int</Td>
                                 <Td>否</Td>
                                 <Td>
-                                    任意整数秒,默认 5:2.0 系 4-15,seedance-2-5 系 4-30;-1 =
-                                    智能时长(模型在有效区间内自选)。未传该参数时,提示词里的内联指令{' '}
+                                    2.0 系 4 到 15 秒，2.5 和 2.6 为 4 到 30 秒，均取整数。2.6 默认 -1，其他默认 5。-1
+                                    表示 智能时长(模型在有效区间内自选)。未传该参数时,提示词里的内联指令{' '}
                                     <Code>--duration N</Code>(或 <Code>--dur N</Code>)生效;两者都有以本参数为准
                                 </Td>
                             </tr>
@@ -480,8 +481,8 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                                     <Code>images</Code>
                                 </Td>
                                 <Td>
-                                    string[](≤9;seedance-2-5 / seedance-2-5-global / seedance-2-5-promax
-                                    ≤30;seedance-2-5-flash ≤10)
+                                    string[](≤9;seedance-2-5 / seedance-2-5-global / seedance-2-5-promax 和火山 2.6
+                                    ≤30，seedance-2-5-flash ≤10)
                                 </Td>
                                 <Td>参考图(多图参考/主体一致性);素材组 ID 会按序展开为组内全部图</Td>
                             </tr>
@@ -496,15 +497,15 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                                 <Td>
                                     <Code>reference_videos</Code>
                                 </Td>
-                                <Td>string[](≤3;seedance-2-5 ≤10;seedance-2-5-flash ≤5)</Td>
+                                <Td>string[](≤3;seedance-2-5 和火山 2.6 ≤10，seedance-2-5-flash ≤5)</Td>
                                 <Td>参考视频(风格/运动参考;输入视频时长计入 token,费率走「含视频输入」档,更低)</Td>
                             </tr>
                             <tr>
                                 <Td>
                                     <Code>audios</Code>
                                 </Td>
-                                <Td>string[](seedance-2-5 ≤10;seedance-2-5-flash ≤5)</Td>
-                                <Td>参考音频(需至少配一张参考图)</Td>
+                                <Td>string[](seedance-2-5 和火山 2.6 ≤10，seedance-2-5-flash ≤5)</Td>
+                                <Td>参考音频。2.5 和 2.6 可仅传音频，2.0 需搭配参考图或视频。</Td>
                             </tr>
                         </tbody>
                     </table>
@@ -529,7 +530,7 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
             <Section id="volc" title="5. 火山渠道(volc · 火山方舟原生 + AK/SK 签名)">
                 <p>
                     <b>火山渠道</b>是独立渠道(与国内/海外/proMax 平级),提供{' '}
-                    <b>seedance 2.0 / 2.0-fast / 2.0-mini / 2.5 四档</b>视频,采用<b>火山方舟原生接口形态</b> +{' '}
+                    <b>Seedance 2.0 / 2.0-fast / 2.0-mini / 2.5 / 2.6 五档</b>视频,采用<b>火山方舟原生接口形态</b> +{' '}
                     <b>火山官方 AK/SK 签名(SignerV4)</b>
                     鉴权 —— 现有火山官方 SDK / 脚本可零改动接入。需在「API 密钥」页开通并生成 AK/SK,专用密钥,与 sk-ent
                     并存互不影响。
@@ -551,6 +552,7 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                                 ['doubao-seedance-2-0-fast-260128', '480p / 720p', '4~15 或 -1', '9 / 3 / 3'],
                                 ['doubao-seedance-2-0-mini-260615', '480p / 720p', '4~15 或 -1', '9 / 3 / 3'],
                                 ['doubao-seedance-2-5-260628', '480p / 720p / 1080p', '4~30 或 -1', '30 / 10 / 10'],
+                                ['doubao-seedance-2-6-261215', '720p / 1080p / 4k', '4~30 或 -1', '30 / 10 / 10'],
                             ].map(([m, r, d, refs]) => (
                                 <tr key={m} className="border-b border-gray-100">
                                     <td className="py-1.5 pr-4">
@@ -565,6 +567,39 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                     </table>
                 </div>
                 <p className="text-gray-600">
+                    <b>Seedance 2.6</b> 默认输出 720p。省略 <Code>duration</Code> 时使用智能时长
+                    <Code>-1</Code>，提交时按 30 秒预估余额，完成后按实际用量结算。指定时长请填 4 到 30 的整数。 不支持
+                    480p、样片模式和用样片生成正片。4k 输出采用 10 位 H.265 编码，播放设备需支持该格式。2.6 Flash
+                    暂未开放。
+                </p>
+                <p className="text-gray-600">
+                    2.6 与 2.5 采用相同的挂牌价和折扣。按 720p / 1080p / 4k 顺序，每百万 token 无视频输入为 ¥
+                    {listPrices('2.5', ['720p', '1080p', '4k'], false)}， 含参考视频为 ¥
+                    {listPrices('2.5', ['720p', '1080p', '4k'], true)}。 纯音频参考按无视频输入计费。
+                </p>
+                <p className="text-gray-600">
+                    2.6 支持仅用 <Code>audio_url</Code> 作参考。图片、视频和音频均可引用当前账号素材库的
+                    <Code>asset://</Code> ID。用 <Code>omni_reference_task_type</Code> 选择任务类型。
+                    <Code>auto</Code>（默认）由模型判断，<Code>reference</Code> 按素材生成新视频，
+                    <Code>edit</Code> 编辑原视频，<Code>extend</Code> 延长视频。编辑和延长均须传
+                    <Code>reference_video</Code>。编辑时原视频须为 4 到 30 秒，输出时长填 <Code>-1</Code>。
+                    门户素材库接受最长 15 秒的视频。编辑更长的视频时，请在 <Code>video_url.url</Code>{' '}
+                    中直接填入可公开访问的视频链接。
+                </p>
+                <p className="text-gray-600">
+                    取消 2.6 排队任务请调用 <Code>{'DELETE /api/v3/contents/generations/tasks/{id}'}</Code>。 成功返回
+                    204，任务开始执行后返回
+                    409，请继续轮询。对已完成的任务执行删除只会移除任务记录，已产生的费用仍然保留。
+                </p>
+                <p className="font-medium text-gray-900">用火山渠道密钥提交 2.6 视频并查询结果</p>
+                <Pre>{`curl -X POST ${BASE}/api/v3/contents/generations/tasks \\
+  -H "Authorization: Bearer $API_KEY" \\
+  -H "Content-Type: application/json" \\
+  -d '{"model":"doubao-seedance-2-6-261215","content":[{"type":"text","text":"山谷间的云雾缓缓散去"}],"resolution":"720p","duration":4}'
+
+# 将提交返回的 id 赋给 TASK_ID，查询至 succeeded 或 failed
+curl "${BASE}/api/v3/contents/generations/tasks/$TASK_ID" -H "Authorization: Bearer $API_KEY"`}</Pre>
+                <p className="text-gray-600">
                     <b>模型名直接用火山原生 Model ID</b>(上表)—— 与火山官方文档逐字一致,现有脚本不必改。
                     我们早期用过的点分别名(<Code>doubao-seedance-2.0</Code> / <Code>doubao-seedance-2.5</Code>)
                     继续兼容,新接入建议一律用原生 ID。
@@ -574,12 +609,12 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                         <Code>ratio</Code> 不传就是「不指定」
                     </b>
                     —— 由模型按任务类型自己定。<b>视频续写 / 视频编辑必须这样</b>(这两类只接受 <Code>adaptive</Code>
-                    ),不要为了「保险」显式填 <Code>16:9</Code>。<Code>doubao-seedance-2-5-260628</Code>{' '}
-                    的首帧/首尾帧任务同理;视频编辑任务的 <Code>duration</Code> 还须为 <Code>-1</Code>。
+                    ),不要为了「保险」显式填 <Code>16:9</Code>。2.5 与 2.6 的首帧/首尾帧任务同理。视频编辑任务的{' '}
+                    <Code>duration</Code> 还须为 <Code>-1</Code>。
                 </p>
                 <p className="text-gray-600">
-                    <b>参考素材可直接内联 base64</b>(<Code>data:image/png;base64,…</Code>)—— 我们会自动转存并
-                    换成直链再发上游,单个媒体上限 20MB。也可继续用公网 URL 或素材库 <Code>asset://</Code> 引用。
+                    <b>参考素材可直接内联 base64</b>(<Code>data:image/png;base64,…</Code>)—— 系统自动转存，单个媒体上限
+                    20MB。也可继续用公网 URL 或素材库 <Code>asset://</Code> 引用。
                 </p>
                 <p className="text-gray-600">
                     <b>火山官方参数一律透传</b> —— <Code>bitrate_mode</Code> / <Code>camera_fixed</Code> /{' '}
@@ -625,7 +660,8 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                         任务完成后查询响应里的 <Code>duration</Code> 是模型实际选定的秒数
                     </b>
                     (不再回显 <Code>-1</Code>);生成中尚未定,暂显提交值。<Code>ratio</Code> 同理,
-                    完成后以实际采用的比例为准。<Code>4k</Code> 仅 <Code>doubao-seedance-2-0-260128</Code> 支持(
+                    完成后以实际采用的比例为准。火山渠道支持 <Code>4k</Code> 的模型为{' '}
+                    <Code>doubao-seedance-2-0-260128</Code> 和 <Code>doubao-seedance-2-6-261215</Code> (
                     <Code>doubao-seedance-2-5-260628</Code> 无 4k)。
                 </p>
                 <p className="text-gray-600">

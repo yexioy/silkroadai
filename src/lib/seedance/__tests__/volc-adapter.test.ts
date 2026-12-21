@@ -128,6 +128,10 @@ describe('submitVolcVideo', () => {
     it('四档全部在售,各自映射到 方舟 id + -max 的上游模型名', async () => {
         expect(Object.keys(VOLC_MODELS).filter(isVolcModelWithdrawn)).toEqual([]);
         for (const [clientModel, spec] of Object.entries(VOLC_MODELS)) {
+            if (clientModel === 'doubao-seedance-2.6') {
+                expect(upstreamModelName(clientModel)).toBeNull();
+                continue;
+            }
             const fetchMock = mockSubmit();
             await submitVolcVideo({ prompt: 'x' }, opts({ clientModel }));
             const sent = JSON.parse((fetchMock.mock.calls[0][1] as RequestInit).body as string);

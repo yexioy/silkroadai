@@ -1,5 +1,5 @@
 /**
- * 企业门户 /enterprise/docs SSR smoke —— 火山渠道章节的四档模型矩阵(2026-09-22 换上游 service-inference.ai 后)。
+ * 企业门户 /enterprise/docs SSR smoke —— 火山渠道章节的模型矩阵。
  * 同 models-page / pay-form 的 renderToString 浅渲染模式;页面是纯静态 JSX,无需 mock。
  */
 import { describe, expect, it } from 'vitest';
@@ -11,7 +11,7 @@ import { isVolcModelWithdrawn, VOLC_MODELS, VOLC_RESOLUTIONS } from '@/lib/seeda
 describe('/enterprise/docs 火山渠道章节', () => {
     const html = renderToString(<EnterpriseDocsPage />);
 
-    it('文档用【火山原生 Model ID】;四档全在售(2026-09-22 换上游后 fast/mini 恢复),不再写「暂停服务」', () => {
+    it('文档用【火山原生 Model ID】;五档全在售(2026-09-22 换上游后 fast/mini 恢复),不再写「暂停服务」', () => {
         // 2026-08-26 客户要求:模型名直接用上游原生的,不要我们发明的点分名。
         for (const upstream of Object.values(VOLC_MODELS).map((m) => m.upstream)) {
             expect(html).toContain(upstream);
@@ -21,9 +21,14 @@ describe('/enterprise/docs 火山渠道章节', () => {
     });
 
     it('分辨率矩阵与适配器的实际门控一致(文档不漂移)', () => {
-        // 2.5 = 480p/720p/1080p(上游 v1.2 放开 1080p),仍无 4k;pro 才有 4k —— 与 VOLC_RESOLUTIONS 同源
+        // 2.5 = 480p/720p/1080p(上游 v1.2 放开 1080p),仍无 4k，2.6 支持 4k —— 与 VOLC_RESOLUTIONS 同源
         expect(VOLC_RESOLUTIONS['2.5']).toEqual(['480p', '720p', '1080p']);
         expect(VOLC_RESOLUTIONS['2.5']).not.toContain('4k');
+        expect(VOLC_MODELS['doubao-seedance-2.6'].resolutions).toEqual(['720p', '1080p', '4k']);
+        expect(html).toContain('70 / 77 / 31');
+        expect(html).toContain('42 / 46 / 19');
+        expect(html).toContain('omni_reference_task_type');
+        expect(html).not.toMatch(/kuaizi|kz26:|ENTERPRISE_KUAIZI/i);
         expect(VOLC_RESOLUTIONS.pro).toContain('4k');
         expect(VOLC_RESOLUTIONS.fast).not.toContain('4k');
         expect(html).toContain('480p / 720p / 1080p / 4k');

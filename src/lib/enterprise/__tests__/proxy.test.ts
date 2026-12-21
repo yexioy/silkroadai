@@ -98,6 +98,131 @@ beforeEach(() => {
     probeVideoMeta.mockResolvedValue(null);
 });
 
+describe('企业火山 Seedance 2.6', () => {
+    const path = '/contents/generations/tasks';
+    const model = 'doubao-seedance-2-6-261215';
+    const content = [{ type: 'text', text: '云海' }];
+    const submit = (extra: Record<string, unknown>) =>
+        handleEnterpriseArkV3(req('POST', '/api/v3' + path, { model, content, ...extra }), path);
+    const video = { type: 'video_url', role: 'reference_video', video_url: { url: 'https://example.org/clip.mp4' } };
+    const audio = { type: 'audio_url', role: 'reference_audio', audio_url: { url: 'https://example.org/a.mp3' } };
+    const image = { type: 'image_url', role: 'reference_image', image_url: { url: 'https://example.org/ref.jpg' } };
+    beforeEach(() => {
+        resolveEnterpriseAuth.mockResolvedValue({ ok: true, customer: { ...CUSTOMER, region: 'volc' } });
+        submitVolcVideo.mockImplementation(async () =>
+            NextResponse.json({ id: 'cgt-26', task_id: 'cgt-26', status: 'queued' }),
+        );
+    });
+
+    it('纯音频参考，省略时长时按 30s 预估，提交和落库均为 -1', async () => {
+        const r = await submit({ content: [audio] });
+        expect(r.status).toBe(200);
+        expect(resolveEnterpriseAuth).toHaveBeenCalledWith(expect.anything(), 'volc');
+        expect(estimateEnterpriseCostCny).toHaveBeenCalledWith('u1', '720p', 30, false, '2.5', 'volc');
+        expect(submitVolcVideo).toHaveBeenCalledWith(
+            expect.objectContaining({ content: [audio] }),
+            expect.objectContaining({ clientModel: 'doubao-seedance-2.6', duration: -1, resolution: '720p' }),
+        );
+        expect(db.seedanceVideoTask.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ model: 'doubao-seedance-2.6', duration: -1 }),
+        });
+        expect(submitVideoWithKey).not.toHaveBeenCalled();
+    });
+
+    it('支持 4k / 30 秒及 30 图、10 视频、10 音频，含视频计价', async () => {
+        const r = await submit({
+            resolution: '4K',
+            duration: 30,
+            content: [...Array(30).fill(image), ...Array(10).fill(video), ...Array(10).fill(audio)],
+        });
+        expect(r.status).toBe(200);
+        expect(estimateEnterpriseCostCny).toHaveBeenCalledWith('u1', '4k', 30, true, '2.5', 'volc');
+        expect(submitVolcVideo).toHaveBeenCalledWith(
+            expect.anything(),
+            expect.objectContaining({ duration: 30, resolution: '4k' }),
+        );
+    });
+
+    it('使用已归属的门户素材生成编辑视频，保留任务类型', async () => {
+        const url = 'asset://asset-20261221110101-012345';
+        const data = {
+            content: [{ ...video, video_url: { url } }],
+            omni_reference_task_type: 'edit',
+            resolution: '1080p',
+        };
+        resolveAssetRefs.mockImplementationOnce(async (b) => ({ ...b, content: [video] }));
+        expect((await submit(data)).status).toBe(200);
+        expect(resolveAssetRefs).toHaveBeenCalledWith(expect.objectContaining(data), 'u1', undefined);
+        expect(toUpstreamId).not.toHaveBeenCalled();
+        expect(submitVolcVideo).toHaveBeenCalledWith(
+            expect.objectContaining({ content: [video], omni_reference_task_type: 'edit' }),
+            expect.objectContaining({ duration: -1, resolution: '1080p' }),
+        );
+    });
+
+    it('v1 顶层素材和 prompt 都实际进入 content，含视频按 2.5 视频档预估', async () => {
+        const r = await handleEnterpriseV1(
+            req('POST', '/v1/videos', {
+                model,
+                prompt: '云海',
+                images: [image.image_url.url],
+                reference_videos: [video.video_url.url],
+                audios: [audio.audio_url.url],
+                duration: 4,
+            }),
+            '/videos',
+        );
+        expect(r.status).toBe(200);
+        expect(submitVolcVideo.mock.calls[0][0]).toEqual({
+            model: 'doubao-seedance-2.6',
+            content: [...content, image, video, audio],
+            duration: 4,
+        });
+        expect(estimateEnterpriseCostCny).toHaveBeenCalledWith('u1', '720p', 4, true, '2.5', 'volc');
+    });
+
+    it('单个 video_url 也参与含视频计价和实际转发', async () => {
+        expect((await submit({ video_url: video.video_url, duration: 5 })).status).toBe(200);
+        expect(submitVolcVideo.mock.calls[0][0].content).toEqual([...content, video]);
+        expect(estimateEnterpriseCostCny).toHaveBeenCalledWith('u1', '720p', 5, true, '2.5', 'volc');
+    });
+
+    it('v1 接受点分别名与提示词时长，只有火山客户的 v1 列表新增 2.6', async () => {
+        callerHasVolc.mockResolvedValueOnce(true);
+        const list = await handleEnterpriseV1(req('GET', '/v1/models'), '/models');
+        expect((await list.json()).data).toContainEqual(expect.objectContaining({ id: model }));
+        const r = await handleEnterpriseV1(
+            req('POST', '/v1/videos', { model: 'doubao-seedance-2.6', prompt: '云海 --duration 8' }),
+            '/videos',
+        );
+        expect(r.status).toBe(200);
+        expect(submitVolcVideo).toHaveBeenCalledWith(expect.anything(), expect.objectContaining({ duration: 8 }));
+    });
+
+    it.each([
+        { omni_reference_task_type: 'bad' },
+        { resolution: '480p' },
+        { duration: 31 },
+        { duration: 3 },
+        { draft: true },
+        { content: [{ type: 'draft_task', draft_task: { id: 'cgt-25' } }] },
+        { model: 'doubao-seedance-2-6-flash-261215' },
+        { content: Array(31).fill(image) },
+        { content: Array(11).fill(video) },
+        { content: Array(11).fill(audio) },
+        { content: [{ ...image, role: 'first_frame' }], ratio: '16:9' },
+        { omni_reference_task_type: 'edit', content: [video], duration: 4 },
+        { omni_reference_task_type: 'extend', content: [video], ratio: '1:1' },
+        { omni_reference_task_type: 'extend' },
+        { content: [{ ...image, image_url: { url: 'asset://9999' } }] },
+    ])('拒绝不支持的参数或非本账号素材 #%#', async (extra) => {
+        expect((await submit(extra)).status).toBe(400);
+        expect(submitVolcVideo).not.toHaveBeenCalled();
+        expect(submitVideoWithKey).not.toHaveBeenCalled();
+        expect(db.seedanceVideoTask.create).not.toHaveBeenCalled();
+    });
+});
+
 describe('火山渠道(volc)路由', () => {
     it('model doubao-seedance-2.0 → 走 volc 适配器(不走 cn),任务落库 resolution 参数化', async () => {
         submitVolcVideo.mockResolvedValue(NextResponse.json({ id: 'task_v1', task_id: 'task_v1', status: 'queued' }));

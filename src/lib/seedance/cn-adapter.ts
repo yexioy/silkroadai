@@ -27,6 +27,7 @@ import { NextRequest, NextResponse } from 'next/server';
 import { randomUUID } from 'node:crypto';
 import { uploadImage } from '@/lib/r2/client';
 import { normalizeReferenceImage } from '@/lib/image/normalize-reference';
+import { isVolcModel, VOLC_MODELS } from './volc-models';
 import { classifyUpstreamError } from './upstream-error';
 import { rememberVolcId, toUpstreamId, toUpstreamTask } from '@/lib/enterprise/volc-id-map';
 import { DraftTaskError, extractDraftTaskRef, resolveDraftTaskArkId } from './draft-task';
@@ -189,21 +190,7 @@ export function baseForRegion(region: SeedanceRegion): string {
     return region === 'global' || region === 'promax' ? INTL_BASE : XHK_BASE;
 }
 
-/** 「火山」渠道对客模型名(火山方舟点分形)。2026-08-17 换上游后由单模型
- *  扩到四档;上游 Model ID 与档位映射见 volc-adapter 的 VOLC_MODELS。
- *  ⚠️ 必须是点分形 —— 连字符形(doubao-seedance-2-0-260128 等)被 ark-format 归一到国内版
- *  短名 seedance-2-0 系(cn 渠道),两套命名不能相撞。 */
-export const VOLC_MODEL = 'doubao-seedance-2.0';
-const VOLC_MODEL_NAMES = new Set([
-    VOLC_MODEL,
-    'doubao-seedance-2.0-fast',
-    'doubao-seedance-2.0-mini',
-    'doubao-seedance-2.5',
-]);
-/** 是否「火山」渠道对客模型名(点分形四档)。 */
-export function isVolcModel(model: string): boolean {
-    return VOLC_MODEL_NAMES.has(String(model || '').toLowerCase());
-}
+export { isVolcModel, VOLC_MODEL } from './volc-models';
 
 // 默认单次输入上限(旧档 pro/fast/mini/promax…):9 图 / 3 视频 / 音频不限数(仅需配图)。
 const MAX_REF_IMAGES = 9;
@@ -405,9 +392,7 @@ export function variantForModel(model: string): SeedanceVariant {
     const hit = MODEL_MAP[model]?.variant;
     if (hit) return hit;
     const m = model.toLowerCase();
-    if (m === VOLC_MODEL) return 'pro'; // 火山渠道 2.0 主档 = pro(国内版同价)
-    // 火山渠道其余三档(doubao-seedance-2.0-fast / -mini / doubao-seedance-2.5)由下面的
-    // 通用后缀识别命中 fast / mini / '2.5',与国内版同费率表。
+    if (isVolcModel(m)) return VOLC_MODELS[m].variant;
     // 2.5 系:费率独立。promax-2.5 含 '2-5' 且 '-promax',必须【先于】纯 2.5 与 promax 判,
     // 否则会落到 cn '2.5' 或 'promax' 档按错价计费。
     const is25 = m.includes('2-5') || m.includes('2.5');
@@ -462,18 +447,22 @@ export function inlineDurationFromPrompt(body: Record<string, unknown>, maxDur: 
  * 请求时长的【唯一】解析口径(enterprise proxy / cn-proxy / 适配器核心三处共用 ——
  * 估价、落库、实际转发给上游的值必须一致,否则按 token 结算时「估的」和「出的」对不上)。
  *
- * 优先级:body.duration(/seconds)> prompt 内联 `--duration N` > 缺省 5。
+ * 优先级:body.duration(/seconds)> prompt 内联 `--duration N` > 模型缺省时长(默认 5，火山 2.6 为 -1)。
  * body 显式传了但不合法 → null,由调用方决定 400(proxy)还是回落 5(适配器 / cn-proxy)。
  *
  * ⚠️ 此前缺省时我们硬填 5 并总往上游 body 注入 duration,body 参数压过文本指令 →
  * 客户写在提示词里的 `--duration 25` 静默失效、按 5s 出片计费(2026-09-29 客户报障)。
  */
-export function resolveRequestedDuration(body: Record<string, unknown>, maxDur: number): number | null {
+export function resolveRequestedDuration(
+    body: Record<string, unknown>,
+    maxDur: number,
+    defaultDuration: 5 | -1 = 5,
+): number | null {
     if (body.duration != null || body.seconds != null) {
         const n = Number(body.duration ?? body.seconds);
         return isValidDuration(n, maxDur) ? n : null;
     }
-    return inlineDurationFromPrompt(body, maxDur) ?? 5;
+    return inlineDurationFromPrompt(body, maxDur) ?? defaultDuration;
 }
 
 // 火山官方 2.5 支持 adaptive(首尾帧/视频编辑/延长任务【必须】adaptive → 输出跟随输入宽高比)。

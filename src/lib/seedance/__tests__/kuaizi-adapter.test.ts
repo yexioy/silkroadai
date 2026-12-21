@@ -26,6 +26,7 @@ beforeEach(() => {
     vi.unstubAllEnvs();
     vi.stubEnv('ENTERPRISE_KUAIZI_BASE_URL', BASE);
     vi.stubEnv('ENTERPRISE_KUAIZI_KEY', KEY);
+    vi.stubEnv('ENTERPRISE_KUAIZI_26_KEY', 'kz-new-model');
     vi.stubEnv('ENTERPRISE_VOLC_UPSTREAM_BASE_URL', SVC);
     vi.stubEnv('ENTERPRISE_VOLC_UPSTREAM_KEY', 'sk-inf-v1-test');
     vi.mocked(toUpstreamTask).mockImplementation(async (id: string) => ({ upstreamId: id, apiVersion: null }));
@@ -62,6 +63,80 @@ describe('provider 开关', () => {
     });
 });
 
+describe('Seedance 2.6 独立账号', () => {
+    const model = 'doubao-seedance-2.6';
+    it('不跟随其它档位切线，不复用旧账号，轮询按创建时的映射取 key', async () => {
+        vi.stubEnv('ENTERPRISE_VOLC_PROVIDER', 'millu');
+        const f = mockSubmit('kz-cgt-new');
+        const content = [
+            { type: 'audio_url', role: 'reference_audio', audio_url: { url: 'https://example.org/test.mp3' } },
+        ];
+        const res = await submitVolcVideo(
+            { content, omni_reference_task_type: 'reference' },
+            opts({
+                clientModel: model,
+                upstreamKey: 'kz-legacy',
+                duration: -1,
+                resolution: '4k',
+            }),
+        );
+        const { id } = await res.json();
+        expect(id).toMatch(/^cgt-/);
+        expect(f.mock.calls[0][0]).toBe(TASKS);
+        expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toMatchObject({
+            model: 'doubao-seedance-2-6-261215',
+            resolution: '4k',
+            duration: -1,
+            content,
+            omni_reference_task_type: 'reference',
+        });
+        expect(rememberVolcId).toHaveBeenCalledWith(id, 'kz26:kz-cgt-new', 'task', undefined, undefined);
+        vi.mocked(toUpstreamTask).mockResolvedValue({ upstreamId: 'kz26:kz-cgt-new', apiVersion: null });
+        vi.stubEnv('ENTERPRISE_VOLC_PROVIDER', 'svcinf');
+        f.mockResolvedValueOnce(
+            taskBody({
+                status: 'succeeded',
+                content: { video_url: 'https://example.org/clip.mp4' },
+                usage: { completion_tokens: 123456 },
+            }),
+        );
+        const j = await (await pollVolcVideo(id, 'kz-legacy')).json();
+        expect(j).toMatchObject({ status: 'completed', usage: { completion_tokens: 123456 } });
+        expect(f.mock.calls[1][0]).toBe(TASKS + '/kz-cgt-new');
+        for (const [, init] of f.mock.calls)
+            expect(init?.headers).toMatchObject({ Authorization: 'Bearer kz-new-model' });
+        expect(JSON.stringify(j)).not.toContain('kz26:');
+    });
+
+    it('只取消仍在排队的 2.6 任务，不删除已生成的结果', async () => {
+        vi.mocked(toUpstreamTask).mockResolvedValue({ upstreamId: 'kz26:kz-cgt-new', apiVersion: null });
+        const f = mockSubmit();
+        f.mockResolvedValueOnce(taskBody({ status: 'succeeded' }));
+        expect((await cancelVolcVideo('cgt-test', model))?.status).toBe(409);
+        expect(f).toHaveBeenCalledTimes(1);
+        f.mockResolvedValueOnce(taskBody({ status: 'queued' })).mockResolvedValueOnce(new Response('{}'));
+        expect((await cancelVolcVideo('cgt-test', model))?.status).toBe(204);
+        expect(f).toHaveBeenLastCalledWith(
+            TASKS + '/kz-cgt-new',
+            expect.objectContaining({
+                method: 'DELETE',
+                headers: { Authorization: 'Bearer kz-new-model' },
+            }),
+        );
+    });
+
+    it('缺专用 key 时不回退到 2.5 或客户密钥', async () => {
+        vi.stubEnv('ENTERPRISE_KUAIZI_26_KEY', '');
+        const f = mockSubmit();
+        expect(
+            (await submitVolcVideo({ prompt: 'test' }, opts({ clientModel: model, upstreamKey: 'kz-old' }))).status,
+        ).toBe(503);
+        vi.mocked(toUpstreamTask).mockResolvedValueOnce({ upstreamId: 'kz26:kz-cgt-x', apiVersion: null });
+        expect((await pollVolcVideo('cgt-x', 'kz-old')).status).toBe(503);
+        expect(f).not.toHaveBeenCalled();
+    });
+});
+
 describe('submitVolcVideo(筷子 provider)', () => {
     it('打筷子方舟端点 + Bearer kz- key,model = 火山方舟官方 Model ID(不带 -max),对客 id = 自造 cgt- 形', async () => {
         const fetchMock = mockSubmit();
@@ -87,7 +162,7 @@ describe('submitVolcVideo(筷子 provider)', () => {
         expect(fetchMock.mock.calls.some((c) => String(c[0]).startsWith(SVC))).toBe(false);
     });
 
-    it('四档各自映射到方舟官方 Model ID(筷子收方舟 id,不是 svcinf 的 -max 名)', async () => {
+    it('五档各自映射到方舟官方 Model ID(筷子收方舟 id,不是 svcinf 的 -max 名)', async () => {
         for (const [clientModel, spec] of Object.entries(VOLC_MODELS)) {
             const fetchMock = mockSubmit();
             await submitVolcVideo({ prompt: 'x' }, opts({ clientModel }));
@@ -309,7 +384,7 @@ describe('pollVolcVideo —— 按上游号前缀分流(不看 provider 开关)'
         expect((await pollVolcVideo('cgt-x')).status).toBe(503);
     });
 
-    it('cancel:两家都无取消端点 → null', async () => {
+    it('cancel:旧模型维持原来的本地删除语义', async () => {
         const fetchMock = vi.spyOn(global, 'fetch');
         expect(await cancelVolcVideo('cgt-x')).toBeNull();
         expect(fetchMock).not.toHaveBeenCalled();

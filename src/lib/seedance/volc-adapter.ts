@@ -46,6 +46,7 @@
  */
 import 'server-only';
 import { NextResponse } from 'next/server';
+import { VOLC_26, VOLC_MODELS } from './volc-models';
 import { type SeedanceVariant } from './cn-adapter';
 import { rememberVolcId, toUpstreamTask } from '@/lib/enterprise/volc-id-map';
 import {
@@ -59,6 +60,7 @@ import {
     type SvcinfConfig,
 } from './svcinf-client';
 import {
+    cancelQueuedKuaiziTask,
     getKuaiziConfig,
     isKuaiziKey,
     KUAIZI_KEY_PREFIX,
@@ -152,19 +154,14 @@ function undisguiseKuaiziId(clientId: string): string {
 /** 火山官方输出宽高比枚举(上游同集);非法值回落 16:9(v1 面宽松语义,ark 面 proxy 已前置 400)。 */
 const ALLOWED_RATIOS = new Set(['16:9', '9:16', '4:3', '3:4', '1:1', '21:9', 'adaptive']);
 
-/**
- * 对客模型名(火山方舟点分形,volc 渠道专用)→ 火山方舟官方 Model ID(`upstream`,对客文档展示用、
- * 也是 ark 面原生 id 归一的目标)+ 档位。
- *  ⚠️ 点分形是刻意的:连字符形(doubao-seedance-2-0-260128 等)已被 ark-format 的
- *  normalizeArkModel 归一到国内版短名 seedance-2-0 系(走 cn 渠道),两套命名不能相撞。
- *  真正发给 service-inference.ai 的模型名见 upstreamModelName(缺省 = upstream + '-max')。
- */
-export const VOLC_MODELS: Record<string, { upstream: string; variant: SeedanceVariant }> = {
-    'doubao-seedance-2.0': { upstream: 'doubao-seedance-2-0-260128', variant: 'pro' },
-    'doubao-seedance-2.0-fast': { upstream: 'doubao-seedance-2-0-fast-260128', variant: 'fast' },
-    'doubao-seedance-2.0-mini': { upstream: 'doubao-seedance-2-0-mini-260615', variant: 'mini' },
-    'doubao-seedance-2.5': { upstream: 'doubao-seedance-2-5-260628', variant: '2.5' },
-};
+export { VOLC_MODELS } from './volc-models';
+
+// 新账号与旧账号的任务不互通。映射只记线路标记，绝不存 key；旧任务继续使用原来的配置。
+const KUAIZI_26_PREFIX = 'kz26:';
+function kuaizi26Config(): KuaiziConfig | null {
+    const key = process.env.ENTERPRISE_KUAIZI_26_KEY?.trim();
+    return isKuaiziKey(key) ? getKuaiziConfig(key) : null;
+}
 
 const MODEL_ENV: Partial<Record<SeedanceVariant, string>> = {
     pro: 'ENTERPRISE_VOLC_MODEL_PRO',
@@ -176,7 +173,7 @@ const MODEL_ENV: Partial<Record<SeedanceVariant, string>> = {
 /** 发给 service-inference.ai 的模型名:env 覆盖,否则方舟 id + `-max`(本平台套餐实测形态)。 */
 export function upstreamModelName(clientModel: string): string | null {
     const spec = VOLC_MODELS[clientModel];
-    if (!spec) return null;
+    if (!spec || clientModel === VOLC_26) return null;
     const envKey = MODEL_ENV[spec.variant];
     const override = envKey ? process.env[envKey]?.trim() : '';
     return override || `${spec.upstream}-max`;
@@ -290,11 +287,15 @@ export interface VolcSubmitOptions {
  * 返回归一形 {id, task_id, model, status} 供 proxy.handleSubmit 记账 —— id 已是 cgt- 形。
  */
 export async function submitVolcVideo(body: Record<string, unknown>, opts: VolcSubmitOptions): Promise<NextResponse> {
-    const provider = volcProvider();
+    const is26 = opts.clientModel === VOLC_26;
+    const provider = is26 ? 'kuaizi' : volcProvider();
     const svcCfg: SvcinfConfig | null =
         provider === 'svcinf' ? getVolcUpstreamConfig(keyFor('svcinf', opts.upstreamKey)) : null;
-    const kzCfg: KuaiziConfig | null =
-        provider === 'kuaizi' ? getKuaiziConfig(keyFor('kuaizi', opts.upstreamKey)) : null;
+    const kzCfg: KuaiziConfig | null = is26
+        ? kuaizi26Config()
+        : provider === 'kuaizi'
+          ? getKuaiziConfig(keyFor('kuaizi', opts.upstreamKey))
+          : null;
     const mlCfg: KuaiziConfig | null = provider === 'millu' ? getMilluConfig(keyFor('millu', opts.upstreamKey)) : null;
     if (!svcCfg && !kzCfg && !mlCfg) return err(503, 'temporarily_unavailable', '火山渠道未配置,请联系服务方');
 
@@ -398,7 +399,7 @@ export async function submitVolcVideo(body: Record<string, unknown>, opts: VolcS
     } else if (kzCfg) {
         const r = await submitKuaiziTask(kzCfg, upstreamBody, tag);
         if (!r.ok) return r.res;
-        taskId = r.taskId;
+        taskId = is26 ? KUAIZI_26_PREFIX + r.taskId : r.taskId;
     } else {
         const r = await submitSvcinfTask(svcCfg as SvcinfConfig, upstreamBody, tag);
         if (!r.ok) return r.res;
@@ -430,6 +431,11 @@ export async function submitVolcVideo(body: Record<string, unknown>, opts: VolcS
 export async function pollVolcVideo(id: string, upstreamKey?: string): Promise<NextResponse> {
     const mapped = await toUpstreamTask(id);
     const tag = { log: LOG, errType: ERR_TYPE };
+    if (mapped.upstreamId.startsWith(KUAIZI_26_PREFIX)) {
+        const cfg = kuaizi26Config();
+        if (!cfg) return err(503, 'temporarily_unavailable', '火山渠道未配置,请联系服务方');
+        return pollKuaiziTask(cfg, id, mapped.upstreamId.slice(KUAIZI_26_PREFIX.length), tag);
+    }
     // 按上游号前缀分流(不看提交 provider 开关):mvt- = service-inference.ai 建的;其余 = 筷子
     // (kz-cgt-;映射表查不到的远古任务按 cgt-X → kz-cgt-X 兜底)。
     if (isSvcinfTaskId(mapped.upstreamId)) {
@@ -451,8 +457,12 @@ export async function pollVolcVideo(id: string, upstreamKey?: string): Promise<N
     return pollKuaiziTask(kz, id, undisguiseKuaiziId(mapped.upstreamId), tag);
 }
 
-/** 取消任务:几家上游都【无取消/删除端点】。
- *  返回 null = 不支持 —— proxy 侧 best-effort,不阻断客户删除本地任务记录。 */
-export async function cancelVolcVideo(_id: string): Promise<Response | null> {
-    return null;
+// 旧档保持原来的本地删除语义。2.6 仅允许取消仍在排队的任务。
+export async function cancelVolcVideo(id: string, model?: string): Promise<Response | null> {
+    if (model !== VOLC_26) return null;
+    const cfg = kuaizi26Config();
+    const { upstreamId } = await toUpstreamTask(id);
+    if (!cfg || !upstreamId.startsWith(KUAIZI_26_PREFIX)) return new Response(null, { status: 503 });
+    const status = await cancelQueuedKuaiziTask(cfg, upstreamId.slice(KUAIZI_26_PREFIX.length));
+    return new Response(null, { status });
 }

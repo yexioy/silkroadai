@@ -121,6 +121,7 @@ describe('GET /api/v3/models', () => {
             'doubao-seedance-2-0-mini-260615',
             'doubao-seedance-2-5-260628',
             'doubao-seedance-2-5-flash-261115',
+            'doubao-seedance-2-6-261215',
         ]);
         expect(j.data[0].type).toBe('video_generation');
     });
@@ -384,6 +385,14 @@ describe('DELETE /api/v3/contents/generations/tasks/{id}', () => {
             req('DELETE', '/api/v3/contents/generations/tasks/cgt-del1'),
             '/contents/generations/tasks/cgt-del1',
         );
+
+    it.each([409, 503])('2.6 取消返回 %i 时保留任务供轮询和对账', async (status) => {
+        db.seedanceVideoTask.findUnique.mockResolvedValue({ ...baseTask, model: 'doubao-seedance-2.6' });
+        cancelVolcVideo.mockResolvedValueOnce(new Response(null, { status }));
+        expect((await del()).status).toBe(status);
+        expect(cancelVolcVideo).toHaveBeenCalledWith('cgt-del1', 'doubao-seedance-2.6');
+        expect(db.seedanceVideoTask.delete).not.toHaveBeenCalled();
+    });
 
     it('排队中任务 → 取消上游 + 删库记录 + 204 无体', async () => {
         db.seedanceVideoTask.findUnique.mockResolvedValue({ ...baseTask, status: 'queued' });

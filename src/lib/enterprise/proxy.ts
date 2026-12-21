@@ -40,6 +40,7 @@ import {
     isVolcModelWithdrawn,
     WITHDRAWN_VOLC_HINT,
 } from '@/lib/seedance/volc-adapter';
+import { VOLC_26 } from '@/lib/seedance/volc-models';
 import { callerHasVolc, resolveEnterpriseAuth, getUpstreamKeyForUser, type EnterpriseCustomer } from './keys';
 import { toUpstreamId } from './volc-id-map';
 import { DraftTaskError, extractDraftTaskRef } from '@/lib/seedance/draft-task';
@@ -113,7 +114,7 @@ function resolveEnterpriseModel(
     body: Record<string, unknown>,
 ): { spec: SeedanceModelSpec; longName: string } | { error: NextResponse } | null {
     const lower = rawModel.toLowerCase();
-    // 「火山」渠道:四档模型(doubao-seedance-2.0 / -fast / -mini / doubao-seedance-2.5),
+    // 「火山」渠道按模型选择分辨率，计费档位可复用。
     // resolution 参数 + ref 自动识别。走独立 adapter(火山方舟原生),不经 MODEL_MAP 长名机制。
     if (isVolcModel(lower)) {
         // 下架档位(env 临时下架,见 volc-adapter 的 isVolcModelWithdrawn(env 名单))——
@@ -122,7 +123,7 @@ function resolveEnterpriseModel(
             return { error: errJson(400, 'model_unavailable', `${rawModel}:${WITHDRAWN_VOLC_HINT}`) };
         }
         const volc = VOLC_MODELS[lower];
-        const allowed = VOLC_RESOLUTIONS[volc.variant];
+        const allowed = volc.resolutions ?? VOLC_RESOLUTIONS[volc.variant];
         const resRaw = String(body.resolution ?? '720p').toLowerCase();
         if (!(allowed as readonly string[]).includes(resRaw)) {
             return {
@@ -144,9 +145,8 @@ function resolveEnterpriseModel(
             return { error: errJson(400, 'invalid_request', `${rawModel} 最多 ${limits.videos} 个参考视频`) };
         if (audios.length > limits.audios)
             return { error: errJson(400, 'invalid_request', `${rawModel} 最多 ${limits.audios} 段参考音频`) };
-        // seedance 2.5 首帧/首尾帧任务上游仅支持 ratio=adaptive(创建时同步拒)。这里前置拦
-        // 一次,给出可操作文案 —— 视频编辑/延长两类由模型按提示词意图判定,我们判不了,
-        // 仍由上游异步返回 InvalidParameter.TaskTypeConstraint。
+        // 2.5 / 2.6 首帧/首尾帧任务仅支持 ratio=adaptive。这里前置拦
+        // 一次。未显式指定任务类型时，视频编辑/延长由模型根据提示词判断。
         if (volc.variant === '2.5') {
             const hasFrameRole =
                 explicitFrames > 0 ||
@@ -285,10 +285,11 @@ const errJson = (status: number, code: string, message: string) =>
 /** /v1 分发:models / 提交 / 轮询,其余 404。 */
 export async function handleEnterpriseV1(req: NextRequest, path: string): Promise<NextResponse> {
     if (req.method === 'GET' && path === '/models') {
-        // 只列 3 个归一短名(resolution 是参数);旧长名仍可调但不再列出
+        const ids = Object.keys(ENTERPRISE_MODELS);
+        if (await callerHasVolc(req.headers.get('authorization'))) ids.push(VOLC_MODELS[VOLC_26].upstream);
         return NextResponse.json({
             object: 'list',
-            data: Object.keys(ENTERPRISE_MODELS).map((id) => ({
+            data: ids.map((id) => ({
                 id,
                 object: 'model',
                 owned_by: 'silkroadai-enterprise',
@@ -358,7 +359,7 @@ async function handleListTasks(req: NextRequest): Promise<NextResponse> {
 /** DELETE /api/v3/contents/generations/tasks/{task_id} —— 取消排队中的任务 / 删除任务记录(火山官方)。
  *  归属校验:仅本人任务(IDOR-safe),未找到 → 404;版本门与轮询一致(sk-ent 绑 region)。
  *  非终态(queued/in_progress)→ 尽力取消上游(停止排队/生成,从而不产生 completed 计费);上游不支持
- *  或报错都不阻断客户删除,也绝不透传上游报错(#271)。一律删库任务记录(火山「删除任务记录」语义);
+ *  或报错时旧档仍可本地删除，2.6 需确认取消。成功后删库任务记录(火山「删除任务记录」语义);
  *  已计费任务的对客 ¥ 账本条目在 ledger 独立留存,删任务行不影响对账。成功 → 204 无体。 */
 async function handleDeleteTask(req: NextRequest, taskId: string): Promise<NextResponse> {
     // 请求日志(2026-11-18):删除全量落行(含被拒的)。删除会抹掉任务行,之后轮询一律 404 ——
@@ -392,11 +393,16 @@ async function handleDeleteTaskInner(req: NextRequest, taskId: string, ctx: Requ
         );
     }
 
-    // 非终态才需取消上游(终态任务已无排队可取消)。best-effort:任何失败只落日志,不阻断删除。
+    // 非终态才需取消上游。2.6 未确认取消时保留任务继续对账，其他档保持原有 best-effort。
     if (task.status !== 'completed' && task.status !== 'failed') {
         try {
             if (taskRegion === 'volc') {
-                await cancelVolcVideo(taskId);
+                const cancelled = await cancelVolcVideo(taskId, task.model);
+                if (task.model === VOLC_26 && !cancelled?.ok) {
+                    if (cancelled?.status === 409)
+                        return errJson(409, 'InvalidAction.RunningTaskDeletion', '任务已不在排队中，请先查询任务状态');
+                    return errJson(503, 'temporarily_unavailable', '暂时无法确认取消结果，请稍后查询任务状态');
+                }
             } else {
                 let upstreamKey = cust.upstreamKey;
                 if (cust.accountLevel) upstreamKey = (await getUpstreamKeyForUser(cust.userId, taskRegion)) ?? '';
@@ -404,6 +410,8 @@ async function handleDeleteTaskInner(req: NextRequest, taskId: string, ctx: Requ
             }
         } catch (e) {
             console.warn('[enterprise-proxy] upstream cancel best-effort failed', { taskId, err: String(e) });
+            if (task.model === VOLC_26)
+                return errJson(503, 'temporarily_unavailable', '暂时无法确认取消结果，请稍后查询任务状态');
         }
     }
 
@@ -442,6 +450,7 @@ export async function handleEnterpriseArkV3(req: NextRequest, path: string): Pro
                     owned_by: 'doubao',
                     type: 'video_generation',
                 },
+                { id: VOLC_MODELS[VOLC_26].upstream, object: 'model', owned_by: 'doubao', type: 'video_generation' },
             ],
         });
     }
@@ -595,7 +604,48 @@ async function dataUrlToR2(dataUrl: string): Promise<string> {
     return uploadImage(`seedance-volc-ref/${randomUUID()}`, n.buf, n.mime);
 }
 
-async function translateVolcAssetRefs(body: Record<string, unknown>): Promise<Record<string, unknown>> {
+// 先展开平台素材，再把 /v1 顶层参考字段并入方舟 content。校验、含视频计价和实际转发
+// 必须使用同一份素材，不能只按 reference_videos 打折却把视频留在适配器会忽略的顶层。
+function normalizeVolc26Content(body: Record<string, unknown>): Record<string, unknown> {
+    const { content, prompt, ...rest } = body;
+    const items: unknown[] = Array.isArray(content) ? [...content] : [];
+    if (typeof prompt === 'string' && prompt.trim()) items.unshift({ type: 'text', text: prompt });
+    const append = (type: string, role: string, url: string) => items.push({ type, role, [type]: { url } });
+    for (const role of ['first_frame', 'last_frame']) {
+        const url = rest[role];
+        if (typeof url === 'string' && url) append('image_url', role, url);
+    }
+    for (const url of extractImageUrls(rest)) append('image_url', 'reference_image', url);
+    for (const url of extractVideoUrls(rest)) append('video_url', 'reference_video', url);
+    for (const url of extractVideoUrls({ videos: [rest.video, rest.video_url] }))
+        append('video_url', 'reference_video', url);
+    for (const url of extractAudioUrls(rest)) append('audio_url', 'reference_audio', url);
+    for (const key of [
+        'first_frame',
+        'last_frame',
+        'image',
+        'image_url',
+        'images',
+        'image_urls',
+        'reference_image_urls',
+        'video',
+        'video_url',
+        'reference_video',
+        'reference_videos',
+        'videos',
+        'audio',
+        'audio_url',
+        'audios',
+        'reference_audios',
+    ])
+        delete rest[key];
+    return { ...rest, content: items };
+}
+
+async function translateVolcAssetRefs(
+    body: Record<string, unknown>,
+    platformOnly = false,
+): Promise<Record<string, unknown>> {
     const seen = new Map<string, string>();
     let inlined = 0;
     const walk = async (v: unknown): Promise<unknown> => {
@@ -606,6 +656,8 @@ async function translateVolcAssetRefs(body: Record<string, unknown>): Promise<Re
             }
             const m = v.match(ASSET_URI);
             if (!m) return v;
+            // 2.6 的独立账号不能使用旧账号的素材号。平台引用已按客户归属解析为 URL。
+            if (platformOnly) throw new AssetError('AssetNotFound', '请使用当前账号素材库中的素材 ID', 400);
             const id = m[1];
             if (!seen.has(id)) seen.set(id, await toUpstreamId(id));
             return `asset://${seen.get(id)}`;
@@ -739,6 +791,16 @@ async function handleSubmitInner(req: NextRequest, format: ClientFormat, ctx: Re
     ctx.userId = cust.userId;
     ctx.keyId = cust.keyId;
 
+    const is26 = model === VOLC_26;
+    if (
+        is26 &&
+        (body.draft === true ||
+            body.draft_task != null ||
+            (Array.isArray(body.content) && body.content.some((item) => item?.type === 'draft_task')))
+    ) {
+        return errJson(400, 'invalid_request', 'Seedance 2.6 不支持样片模式 (draft / draft_task)');
+    }
+
     // P3 素材库引用:asset-…/group-… → R2 公网 URL(必须在 ref/hasVideo 检测之前,
     // 视频素材引用也要计入含视频费率档)。未知/非本人 id → 400。
     // 「火山」渠道走【混合解析】(lenient,2026-08-06):平台库素材(AIGC,全渠道共用)
@@ -750,7 +812,7 @@ async function handleSubmitInner(req: NextRequest, format: ClientFormat, ctx: Re
     //    「The specified asset … is not found」(2026-08-28 客户契约脚本 04 暴露)。
     //  ② 内联 base64 → 我们 R2 直链:上游 url 有 4000 字符硬上限,真实图片根本进不去。
     try {
-        if (isVolc) body = await translateVolcAssetRefs(body);
+        if (isVolc && !is26) body = await translateVolcAssetRefs(body);
     } catch (e) {
         if (e instanceof AssetError) return errJson(e.status, e.code, e.message);
         console.error('[enterprise-proxy] volc 入参归一失败', e);
@@ -758,7 +820,8 @@ async function handleSubmitInner(req: NextRequest, format: ClientFormat, ctx: Re
     }
 
     try {
-        body = await resolveAssetRefs(body, cust.userId, isVolc ? { lenient: true } : undefined);
+        body = await resolveAssetRefs(body, cust.userId, isVolc && !is26 ? { lenient: true } : undefined);
+        if (is26) body = normalizeVolc26Content(await translateVolcAssetRefs(body, true));
     } catch (e) {
         if (e instanceof AssetError) return errJson(e.status, e.code, e.message);
         console.error('[enterprise-proxy] asset ref resolve failed', e);
@@ -834,18 +897,41 @@ async function handleSubmitInner(req: NextRequest, format: ClientFormat, ctx: Re
     // duration:2.5 系 4-30s,2.0 系 4-15s(火山官方 2026-08 提升 2.5 至 30s;探测 volc/cn/global
     // 2.0 上游 3s/16s 皆 400,4s 全变体真出片)。显式非法值 400(不静默改秒数 —— 计费
     // 按 token,静默换时长=换价)。body 没传时认 prompt 内联 `--duration N`(火山官方弱校验通道),
-    // 都没有才缺省 5。-1 = 智能时长(上游自选,落库 -1;余额门按上限估价)。
+    // 都没有才取模型默认值(2.6 为 -1，其余为 5)。-1 = 智能时长(上游自选,落库 -1;余额门按上限估价)。
     // 解析口径与适配器核心共用 resolveRequestedDuration —— 估价 / 落库 / 实际转发必须同值。
     const maxDur = maxDurationForVariant(map.variant);
     // 样片出正片且客户没传时长 → 沿用样片行的秒数(估价 / 落库口径;适配器也不会注入默认 5s)。
     const resolvedDuration =
         draftRow && body.duration == null && body.seconds == null
             ? draftRow.duration
-            : resolveRequestedDuration(body, maxDur);
+            : resolveRequestedDuration(
+                  body,
+                  maxDur,
+                  isVolc ? VOLC_MODELS[model.toLowerCase()].defaultDuration : undefined,
+              );
     if (resolvedDuration == null) {
         return errJson(400, 'invalid_request', `duration 仅支持 4-${maxDur} 之间的整数秒或 -1(智能时长)`);
     }
     const duration = resolvedDuration;
+    if (is26) {
+        const kind = body.omni_reference_task_type;
+        const ratio = body.ratio ?? body.aspect_ratio;
+        if (kind != null && !['auto', 'reference', 'edit', 'extend'].includes(String(kind))) {
+            return errJson(400, 'invalid_request', 'omni_reference_task_type 仅支持 auto / reference / edit / extend');
+        }
+        if (kind === 'edit' || kind === 'extend') {
+            const hasReference =
+                Array.isArray(body.content) &&
+                body.content.some(
+                    (item) => item?.type === 'video_url' && item.role === 'reference_video' && item.video_url?.url,
+                );
+            if (!hasReference) return errJson(400, 'invalid_request', '编辑或延长需要 reference_video');
+            if (ratio != null && ratio !== 'adaptive')
+                return errJson(400, 'invalid_request', '编辑或延长仅支持 ratio=adaptive');
+            if (kind === 'edit' && duration !== -1)
+                return errJson(400, 'invalid_request', '视频编辑仅支持 duration=-1');
+        }
+    }
     // 余额门:-1 时长未定,按【上限】估价挡防欠扣(最终按 token 结算,不受影响)。
     const estDuration = duration === -1 ? maxDur : duration;
 

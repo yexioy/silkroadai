@@ -177,6 +177,10 @@ silkroadai/
 - **改价一律走 /admin/pricing**(PR #255 起 pricing-sync 组感知:换算自动 ÷ 该档组倍率,档次经 `channel_groups.newapi_group` → live GroupRatio 解析,解析失败拒同步)。改某档整体 ¥ 率 → 直接改 GroupRatio + `group_ratio_setting.group_ratio` 两处。**任何 2026-07-20 之前文档/脚本里的「GR=¥×5 / ÷1.2」换算全部作废。**
 - 切换备份:`/root/newapi-pre-gr-rebase-20260720.dump`;迁移明细见 memory `project_gr_native_rebase_2026_07_20`。
 
+### 2026-12 企业门户
+
+- 2026-12-21 火山渠道新增 Seedance 2.6 标准版 `doubao-seedance-2-6-261215`。沿用 2.5 计费档和折扣，支持 720p、1080p、4k，默认智能时长。独立配置 `ENTERPRISE_KUAIZI_26_KEY`，任务映射前缀 `kz26:`，旧模型凭据不变。企业副本和主站对账器均需更新。
+
 ### 2026-10 维护线(客户报障修复)
 
 - [x] 参考音频门控对齐火山官方 ✅(2026-10-21,PR #554 merge `0ff135a`,server1 seedance-portal ×3 + portal 已滚动)— 客户 zhixiang 10-20 调企业门户 `/api/v3` 提交 Seedance 2.0「2 参考视频 + 1 参考音频、无图」被我们 400 `audio requires at least one reference image`。火山官方(docs.volcengine.com/docs/82379/1520757):2.0 系「不可单独输入音频,应至少包含 1 个参考视频**或**图片」,「文本 + 视频 + 音频」是受支持组合;2.5 可纯音频。`cn-adapter.ts` 与主站海外线 `adapter.ts` 的门控都只数图不数视频 → 改成「无图 && 无视频」才拒,2.5 / promax-2.5 允许纯音频(`AUDIO_ONLY_VARIANTS`);/docs 7 处文案同步。+4 测试,全套 282 files / 4019 pass。**真金 smoke(throwaway 账号,已软删)**:客户原请求原样提交 → `cgt-20261021055008-an05a` 9.5 分钟 completed,成片 834×1120 5.09s 含 AAC 音轨;上游 usage 361,632 token(带参考视频的任务比纯 5s 720p 的 ~109k 高 ~3.3×,按 ¥28/M 实扣 ¥10.13)。volc 线无此门控不涉及。
