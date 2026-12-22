@@ -27,6 +27,7 @@ const VENDOR_TOKENS = [
     'aiopenapi',
     'kuaizi',
     'millu',
+    '灵猫智算',
     'service-inference',
     'byteplus',
     'volcengine',
@@ -105,6 +106,7 @@ export function sanitizeUpstreamText(text: string, opts?: { keepOpaqueIds?: bool
     let s = text || '';
     // 上游任务号前缀(筷子 kz- / 非方舟 tsk-)—— 永远剥,暴露即泄露上游身份(#271)。
     s = s.replace(/\b(?:kz|tsk)-[A-Za-z0-9-]+/gi, '');
+    s = s.replace(/\b(?:unified26:)?(?:task|vid)_[\w-]{8,}\b/gi, '');
     // 上游 request id(各种写法)—— 连值一起剥;keepOpaqueIds 时保留(operator 2026-09-10)。
     if (!opts?.keepOpaqueIds)
         s = s.replace(/\b(request[\s_-]?id|req[\s_-]?id|trace[\s_-]?id)\b\s*[:=]?\s*["']?[\w-]+["']?/gi, '');

@@ -400,7 +400,11 @@ async function handleDeleteTaskInner(req: NextRequest, taskId: string, ctx: Requ
                 const cancelled = await cancelVolcVideo(taskId, task.model);
                 if (task.model === VOLC_26 && !cancelled?.ok) {
                     if (cancelled?.status === 409)
-                        return errJson(409, 'InvalidAction.RunningTaskDeletion', '任务已不在排队中，请先查询任务状态');
+                        return errJson(
+                            409,
+                            'InvalidAction.RunningTaskDeletion',
+                            '该任务当前无法取消，请继续查询任务状态',
+                        );
                     return errJson(503, 'temporarily_unavailable', '暂时无法确认取消结果，请稍后查询任务状态');
                 }
             } else {
