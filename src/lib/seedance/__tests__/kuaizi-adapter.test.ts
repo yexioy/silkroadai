@@ -137,6 +137,141 @@ describe('Seedance 2.6 独立账号', () => {
     });
 });
 
+describe('火山 2.6 统一视频接口', () => {
+    const url = 'https://video.example.org/v1/video/generations';
+    const model = 'doubao-seedance-2.6';
+    const settings = opts({ clientModel: model, upstreamKey: 'kz-old-customer', duration: 4 });
+    const mapped = { upstreamId: 'unified26:task_example123', apiVersion: null };
+    beforeEach(() => {
+        vi.stubEnv('ENTERPRISE_VOLC_26_PROVIDER', 'unified');
+        vi.stubEnv('ENTERPRISE_VOLC_26_BASE_URL', 'https://video.example.org/');
+        vi.stubEnv('ENTERPRISE_VOLC_26_KEY', 'sk-independent');
+        vi.mocked(toUpstreamTask).mockResolvedValue(mapped);
+    });
+
+    it('只切换 2.6，使用独立 key、短模型名和平台受理号，回切后仍按原线路查用量', async () => {
+        const f = mockSubmit();
+        f.mockResolvedValueOnce(Response.json({ task_id: 'task_example123', id: 'ignored', status: 'queued' }));
+        const content = [
+            { type: 'image_url', role: 'reference_image', image_url: { url: 'https://example.org/img.png' } },
+        ];
+        const { id } = await (
+            await submitVolcVideo({ content, ratio: '16:9', return_last_frame: true }, settings)
+        ).json();
+        expect(id).toMatch(/^cgt-/);
+        expect(rememberVolcId).toHaveBeenCalledWith(id, mapped.upstreamId, 'task', undefined, undefined);
+        expect(f.mock.calls[0][0]).toBe(url);
+        expect(JSON.parse(String(f.mock.calls[0][1]?.body))).toMatchObject({
+            model: 'doubao-seedance-2-6',
+            resolution: '720p',
+            duration: 4,
+            content,
+            return_last_frame: true,
+            ratio: '16:9',
+        });
+        vi.stubEnv('ENTERPRISE_VOLC_26_PROVIDER', 'kuaizi');
+        f.mockResolvedValueOnce(
+            Response.json({
+                id: 'cgt-vendor',
+                status: 'succeeded',
+                model: 'doubao-seedance-2-6',
+                duration: 4,
+                resolution: '720p',
+                framespersecond: 24,
+                content: {
+                    video_url: 'https://example.org/result.mp4',
+                    last_frame_url: 'https://example.org/frame.png',
+                },
+                usage: { completion_tokens: 87300, total_tokens: 87300 },
+            }),
+        );
+        const result = await (await pollVolcVideo(id, 'kz-old-customer')).json();
+        expect(result).toMatchObject({
+            id,
+            task_id: id,
+            status: 'completed',
+            duration: 4,
+            framespersecond: 24,
+            video_url: 'https://example.org/result.mp4',
+            last_frame_url: 'https://example.org/frame.png',
+            usage: { completion_tokens: 87300, total_tokens: 87300 },
+        });
+        expect(JSON.stringify(result)).not.toMatch(/cgt-vendor|task_example123|unified26/);
+        expect(f.mock.calls[1][0]).toBe(url + '/task_example123?response_format=volcengine');
+        for (const [, init] of f.mock.calls)
+            expect(init?.headers).toMatchObject({ Authorization: 'Bearer sk-independent' });
+        expect((await cancelVolcVideo(id, model))?.status).toBe(409);
+        expect(f).toHaveBeenCalledTimes(2);
+    });
+
+    it('保留旧 2.6 的轮询凭据和 2.5 客户独立 key', async () => {
+        const f = mockSubmit();
+        vi.mocked(toUpstreamTask).mockResolvedValueOnce({ upstreamId: 'kz26:kz-cgt-old', apiVersion: null });
+        await pollVolcVideo('cgt-old', 'kz-old-customer');
+        expect(f.mock.calls[0][0]).toBe(TASKS + '/kz-cgt-old');
+        expect(f.mock.calls[0][1]?.headers).toMatchObject({ Authorization: 'Bearer kz-new-model' });
+        await submitVolcVideo({ prompt: 'test' }, { ...settings, clientModel: 'doubao-seedance-2.5' });
+        expect(f.mock.calls[1][0]).toBe(TASKS);
+        expect(f.mock.calls[1][1]?.headers).toMatchObject({ Authorization: 'Bearer kz-old-customer' });
+    });
+
+    it.each([
+        ['NOT_START', 'queued'],
+        ['running', 'in_progress'],
+        ['failed', 'failed'],
+    ])('将 %s 映射为 %s，隐藏内部标识', async (status, expected) => {
+        const f = mockSubmit();
+        f.mockResolvedValueOnce(
+            Response.json({
+                id: null,
+                status,
+                error: { message: 'invalid media task_example123 sk-independent https://video.example.org' },
+            }),
+        );
+        const result = await (await pollVolcVideo('cgt-public')).json();
+        expect(result.status).toBe(expected);
+        if (status === 'failed') expect(result.fail_reason).toContain('invalid media');
+        expect(JSON.stringify(result)).not.toMatch(/task_example123|sk-independent|video.example.org/);
+    });
+
+    it('缺专用 key 或提交配置无效时不误用其他密钥，不重复提交', async () => {
+        const f = mockSubmit();
+        vi.stubEnv('ENTERPRISE_VOLC_26_KEY', '');
+        expect((await submitVolcVideo({ prompt: 'test' }, settings)).status).toBe(503);
+        expect((await pollVolcVideo('cgt-public', 'kz-old')).status).toBe(503);
+        vi.stubEnv('ENTERPRISE_VOLC_26_PROVIDER', 'svcinf');
+        expect((await submitVolcVideo({ prompt: 'test' }, settings)).status).toBe(503);
+        expect(f).not.toHaveBeenCalled();
+    });
+
+    it('成功回包暂缺用量或成片时不确认终态', async () => {
+        const f = mockSubmit();
+        f.mockResolvedValueOnce(
+            Response.json({
+                status: 'succeeded',
+                content: { video_url: 'https://example.org/output.mp4' },
+                usage: { total_tokens: 0 },
+            }),
+        );
+        f.mockResolvedValueOnce(Response.json({ status: 'succeeded', usage: { total_tokens: 87300 } }));
+        expect((await pollVolcVideo('cgt-public')).status).toBe(502);
+        expect((await pollVolcVideo('cgt-public')).status).toBe(502);
+    });
+
+    it('提交被拒不跨渠道重试，响应和日志隐藏回显的密钥', async () => {
+        const f = mockSubmit();
+        const log = vi.spyOn(console, 'warn').mockImplementation(() => {});
+        f.mockResolvedValueOnce(
+            Response.json({ error: { message: 'bad prompt sk-independent task_example123' } }, { status: 400 }),
+        );
+        const res = await submitVolcVideo({ prompt: 'test' }, settings);
+        expect(res.status).toBe(400);
+        expect(await res.text()).not.toMatch(/sk-independent|task_example123/);
+        expect(JSON.stringify(log.mock.calls)).not.toContain('sk-independent');
+        expect(f).toHaveBeenCalledTimes(1);
+    });
+});
+
 describe('submitVolcVideo(筷子 provider)', () => {
     it('打筷子方舟端点 + Bearer kz- key,model = 火山方舟官方 Model ID(不带 -max),对客 id = 自造 cgt- 形', async () => {
         const fetchMock = mockSubmit();

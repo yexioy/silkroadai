@@ -587,9 +587,10 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                     中直接填入可公开访问的视频链接。
                 </p>
                 <p className="text-gray-600">
-                    取消 2.6 排队任务请调用 <Code>{'DELETE /api/v3/contents/generations/tasks/{id}'}</Code>。 成功返回
-                    204，任务开始执行后返回
-                    409，请继续轮询。对已完成的任务执行删除只会移除任务记录，已产生的费用仍然保留。
+                    2.6 新提交的任务在排队和执行期间均不支持取消。此时调用
+                    <Code>{'DELETE /api/v3/contents/generations/tasks/{id}'}</Code> 会返回 409，请继续轮询。
+                    仍支持取消的历史排队任务在取消成功后返回
+                    204。删除已完成的任务只会移除任务记录，已产生的费用仍然保留。
                 </p>
                 <p className="font-medium text-gray-900">用火山渠道密钥提交 2.6 视频并查询结果</p>
                 <Pre>{`curl -X POST ${BASE}/api/v3/contents/generations/tasks \\

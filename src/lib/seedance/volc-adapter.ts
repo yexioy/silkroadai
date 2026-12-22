@@ -163,6 +163,25 @@ function kuaizi26Config(): KuaiziConfig | null {
     return isKuaiziKey(key) ? getKuaiziConfig(key) : null;
 }
 
+// 统一视频接口收短模型名，轮询指定方舟返回格式。只读平台专用配置，不复用客户或其他渠道的 key。
+const UNIFIED_26_PREFIX = 'unified26:';
+function unified26Config(): KuaiziConfig | null {
+    const key = process.env.ENTERPRISE_VOLC_26_KEY?.trim();
+    const base = process.env.ENTERPRISE_VOLC_26_BASE_URL?.trim().replace(/\/$/, '');
+    if (!key?.startsWith('sk-') || !base || !/^https:\/\/[a-z0-9.-]+$/i.test(base)) return null;
+    return { base, key, name: 'unified26', tasksPath: '/v1/video/generations', volcResponse: true };
+}
+
+// 切换只作用于新提交。滚动发布先启用两套轮询，再更改此开关。
+const ROUTES_26 = {
+    kuaizi: { prefix: KUAIZI_26_PREFIX, config: kuaizi26Config, model: VOLC_MODELS[VOLC_26].upstream },
+    unified: { prefix: UNIFIED_26_PREFIX, config: unified26Config, model: 'doubao-seedance-2-6' },
+};
+function submitRoute26() {
+    const provider = process.env.ENTERPRISE_VOLC_26_PROVIDER?.trim() || 'kuaizi';
+    return provider === 'kuaizi' || provider === 'unified' ? ROUTES_26[provider] : null;
+}
+
 const MODEL_ENV: Partial<Record<SeedanceVariant, string>> = {
     pro: 'ENTERPRISE_VOLC_MODEL_PRO',
     fast: 'ENTERPRISE_VOLC_MODEL_FAST',
@@ -288,11 +307,12 @@ export interface VolcSubmitOptions {
  */
 export async function submitVolcVideo(body: Record<string, unknown>, opts: VolcSubmitOptions): Promise<NextResponse> {
     const is26 = opts.clientModel === VOLC_26;
-    const provider = is26 ? 'kuaizi' : volcProvider();
+    const route26 = is26 ? submitRoute26() : null;
+    const provider = is26 ? 'volc26' : volcProvider();
     const svcCfg: SvcinfConfig | null =
         provider === 'svcinf' ? getVolcUpstreamConfig(keyFor('svcinf', opts.upstreamKey)) : null;
     const kzCfg: KuaiziConfig | null = is26
-        ? kuaizi26Config()
+        ? (route26?.config() ?? null)
         : provider === 'kuaizi'
           ? getKuaiziConfig(keyFor('kuaizi', opts.upstreamKey))
           : null;
@@ -302,8 +322,8 @@ export async function submitVolcVideo(body: Record<string, unknown>, opts: VolcS
     const spec = VOLC_MODELS[opts.clientModel];
     // 筷子收火山方舟官方 Model ID;service-inference.ai 收套餐形态(-max);millu 收它自己的别名。
     const upstreamModel =
-        provider === 'kuaizi'
-            ? spec?.upstream
+        provider === 'kuaizi' || provider === 'volc26'
+            ? (route26?.model ?? spec?.upstream)
             : provider === 'millu'
               ? spec && milluModelName(spec.variant)
               : upstreamModelName(opts.clientModel);
@@ -399,7 +419,7 @@ export async function submitVolcVideo(body: Record<string, unknown>, opts: VolcS
     } else if (kzCfg) {
         const r = await submitKuaiziTask(kzCfg, upstreamBody, tag);
         if (!r.ok) return r.res;
-        taskId = is26 ? KUAIZI_26_PREFIX + r.taskId : r.taskId;
+        taskId = (route26?.prefix ?? '') + r.taskId;
     } else {
         const r = await submitSvcinfTask(svcCfg as SvcinfConfig, upstreamBody, tag);
         if (!r.ok) return r.res;
@@ -431,10 +451,11 @@ export async function submitVolcVideo(body: Record<string, unknown>, opts: VolcS
 export async function pollVolcVideo(id: string, upstreamKey?: string): Promise<NextResponse> {
     const mapped = await toUpstreamTask(id);
     const tag = { log: LOG, errType: ERR_TYPE };
-    if (mapped.upstreamId.startsWith(KUAIZI_26_PREFIX)) {
-        const cfg = kuaizi26Config();
+    const route26 = Object.values(ROUTES_26).find(({ prefix }) => mapped.upstreamId.startsWith(prefix));
+    if (route26) {
+        const cfg = route26.config();
         if (!cfg) return err(503, 'temporarily_unavailable', '火山渠道未配置,请联系服务方');
-        return pollKuaiziTask(cfg, id, mapped.upstreamId.slice(KUAIZI_26_PREFIX.length), tag);
+        return pollKuaiziTask(cfg, id, mapped.upstreamId.slice(route26.prefix.length), tag);
     }
     // 按上游号前缀分流(不看提交 provider 开关):mvt- = service-inference.ai 建的;其余 = 筷子
     // (kz-cgt-;映射表查不到的远古任务按 cgt-X → kz-cgt-X 兜底)。
@@ -460,8 +481,10 @@ export async function pollVolcVideo(id: string, upstreamKey?: string): Promise<N
 // 旧档保持原来的本地删除语义。2.6 仅允许取消仍在排队的任务。
 export async function cancelVolcVideo(id: string, model?: string): Promise<Response | null> {
     if (model !== VOLC_26) return null;
-    const cfg = kuaizi26Config();
     const { upstreamId } = await toUpstreamTask(id);
+    // 统一视频接口无取消协议。不能把仍在计费的任务从本地删除。
+    if (upstreamId.startsWith(UNIFIED_26_PREFIX)) return new Response(null, { status: 409 });
+    const cfg = kuaizi26Config();
     if (!cfg || !upstreamId.startsWith(KUAIZI_26_PREFIX)) return new Response(null, { status: 503 });
     const status = await cancelQueuedKuaiziTask(cfg, upstreamId.slice(KUAIZI_26_PREFIX.length));
     return new Response(null, { status });

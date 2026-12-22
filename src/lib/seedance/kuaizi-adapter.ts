@@ -46,6 +46,8 @@ export interface KuaiziConfig {
     name?: string;
     /** 上游受理号本身就是方舟真号(cgt-,无 vendor_task_id 字段)—— millu 线。 */
     arkNativeId?: boolean;
+    /** 统一视频接口需要显式请求方舟响应，默认格式会把任务和用量包在 data 内。 */
+    volcResponse?: boolean;
 }
 
 export function getKuaiziConfig(overrideKey?: string): KuaiziConfig | null {
@@ -74,8 +76,8 @@ function errJson(type: string, status: number, code: string, message: string, ca
 function mapStatus(s: unknown): 'queued' | 'in_progress' | 'completed' | 'failed' {
     const x = String(s || '').toLowerCase();
     if (['completed', 'success', 'succeeded'].includes(x)) return 'completed';
-    if (['failed', 'error', 'cancelled', 'canceled', 'expired'].includes(x)) return 'failed';
-    if (x === 'queued' || x === 'pending') return 'queued';
+    if (['failed', 'failure', 'error', 'cancelled', 'canceled', 'expired'].includes(x)) return 'failed';
+    if (['queued', 'pending', 'submitted', 'not_start'].includes(x)) return 'queued';
     return 'in_progress';
 }
 
@@ -111,7 +113,7 @@ export async function submitKuaiziTask(
         console.warn(`[${tag.log}] ${cfg.name ?? 'kuaizi'} submit unreachable`, { err: String(e) });
         return fail(502, 'upstream_unreachable', 'upstream temporarily unavailable, please retry');
     }
-    const text = await upstream.text();
+    const text = (await upstream.text()).replaceAll(cfg.key, '[redacted]');
     let j: { id?: string; task_id?: string } | null;
     try {
         j = JSON.parse(text) as { id?: string; task_id?: string };
@@ -119,7 +121,7 @@ export async function submitKuaiziTask(
         j = null;
     }
     const taskId = j?.task_id || j?.id;
-    if (!upstream.ok || !taskId) {
+    if (!upstream.ok || typeof taskId !== 'string' || !taskId.trim()) {
         // 上游原始报错体(含 request_id / 上游域名)只落日志;对客【透传原文】(仅剥身份标记,#271)。
         const cls = passthroughUpstreamError(text, upstream.status);
         console.warn(`[${tag.log}] ${cfg.name ?? 'kuaizi'} submit failed`, {
@@ -135,11 +137,12 @@ export async function submitKuaiziTask(
 }
 
 async function fetchTask(cfg: KuaiziConfig, upstreamId: string): Promise<{ http: number; text: string }> {
-    const r = await fetch(`${cfg.base}${cfg.tasksPath ?? TASKS_PATH}/${encodeURIComponent(upstreamId)}`, {
+    const query = cfg.volcResponse ? '?response_format=volcengine' : '';
+    const r = await fetch(`${cfg.base}${cfg.tasksPath ?? TASKS_PATH}/${encodeURIComponent(upstreamId)}${query}`, {
         headers: { Authorization: `Bearer ${cfg.key}`, Accept: 'application/json' },
         signal: AbortSignal.timeout(20000),
     });
-    return { http: r.status, text: await r.text() };
+    return { http: r.status, text: (await r.text()).replaceAll(cfg.key, '[redacted]') };
 }
 
 // DELETE 对已完成任务会直接删除结果。先确认仍在排队，避免本地状态滞后时丢失结算依据。
@@ -273,9 +276,15 @@ export async function pollKuaiziTask(
             fail_reason: failReason,
         });
     const usage = (j.usage ?? undefined) as Record<string, unknown> | undefined;
+    if (cfg.volcResponse && status === 'completed') {
+        // 结果和计量可能分批就绪。两项都可用后才向客户和对账器确认成功。
+        const tokens = usage?.completion_tokens ?? usage?.total_tokens;
+        if (!videoUrl || typeof tokens !== 'number' || !Number.isSafeInteger(tokens) || tokens <= 0)
+            return err(502, 'upstream_unreachable', 'video result pending, please retry');
+    }
     // vendor_task_id 不对客(客户的 id 本身就是火山型号);只落日志供内部对账 + 判落没落方舟。
     // arkNativeId 的上游(millu)没有 vendor_task_id:受理号本身就是方舟号,同样落一行供对账 / 监控漂移。
-    const vendorRaw = j.vendor_task_id ?? (cfg.arkNativeId ? upstreamId : undefined);
+    const vendorRaw = j.vendor_task_id ?? (cfg.volcResponse ? j.id : cfg.arkNativeId ? upstreamId : undefined);
     if (typeof vendorRaw === 'string' && vendorRaw) {
         console.log(`[${tag.log}] ${cfg.name ?? 'kuaizi'} vendor task id`, {
             id: clientId,
