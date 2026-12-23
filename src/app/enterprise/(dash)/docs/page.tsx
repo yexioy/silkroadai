@@ -865,7 +865,8 @@ curl "${BASE}/api/v3/contents/generations/tasks/$TASK_ID" -H "Authorization: Bea
                                 <Td>4xx/5xx</Td>
                                 <Td>
                                     (素材库/火山)UnauthorizedOperation / InvalidParameter / AssetNotFound /
-                                    GroupNotFound / ValidateNotReady / QuotaExceeded
+                                    GroupNotFound / ValidateNotReady / QuotaExceeded / AssetDownloadTimeout /
+                                    AssetDownloadFailed
                                 </Td>
                                 <Td>
                                     火山 Action 形接口的错误在 <Code>ResponseMetadata.Error</Code> 里(

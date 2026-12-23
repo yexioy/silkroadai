@@ -11,6 +11,7 @@ import {
     storeAsset,
     assetDisplayUrl,
     type AssetType,
+    type AssetDownloadAttempt,
 } from '@/lib/enterprise/assets';
 import { RealPersonError, createVisualValidateSession, getVisualValidateGroupId } from '@/lib/enterprise/real-person';
 import { decryptUpstreamKey } from '@/lib/enterprise/crypto';
@@ -288,7 +289,19 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
                 const p = createAssetSchema.safeParse(body);
                 if (!p.success) return zodFail(action, p.error);
                 const { AssetType: at, URL, Name, Description, GroupId } = p.data;
-                const fetched = await fetchAssetFromUrl(URL, at as AssetType);
+                const attempts: AssetDownloadAttempt[] = [];
+                const started = Date.now();
+                let fetched;
+                try {
+                    fetched = await fetchAssetFromUrl(URL, at as AssetType, attempts);
+                } finally {
+                    // 平台素材走 URL 下载，日志只存耗时与传输统计，不存响应内容。
+                    if (attempts.length) {
+                        ctx.upstreamMs = Date.now() - started;
+                        ctx.upstreamStatus = attempts.at(-1)?.http_status;
+                        ctx.upstreamBody = JSON.stringify({ attempts });
+                    }
+                }
                 const row = await storeAsset({
                     userId,
                     assetType: at as AssetType,

@@ -291,7 +291,11 @@ export default async function EnterpriseAdminLogsPage({
                                         {l.http_status ?? '—'}
                                         {l.upstream_status != null && (
                                             <span className="ml-1 text-xs text-gray-400">
-                                                /上游 {l.upstream_status}
+                                                /
+                                                {l.action === 'CreateAsset' && l.format === 'platform'
+                                                    ? '源站'
+                                                    : '上游'}{' '}
+                                                {l.upstream_status}
                                                 {l.cache_hit ? '(缓存)' : ''}
                                             </span>
                                         )}
@@ -299,7 +303,13 @@ export default async function EnterpriseAdminLogsPage({
                                     <td className="py-2 pr-4 whitespace-nowrap text-xs text-gray-600">
                                         {l.duration_ms != null ? `${l.duration_ms}ms` : '—'}
                                         {l.upstream_ms != null && (
-                                            <span className="text-gray-400">(上游 {l.upstream_ms})</span>
+                                            <span className="text-gray-400">
+                                                (
+                                                {l.action === 'CreateAsset' && l.format === 'platform'
+                                                    ? '下载'
+                                                    : '上游'}{' '}
+                                                {l.upstream_ms})
+                                            </span>
                                         )}
                                     </td>
                                     <td className="py-2 pr-4">
