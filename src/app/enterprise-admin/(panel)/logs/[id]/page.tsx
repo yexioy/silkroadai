@@ -49,6 +49,7 @@ export default async function EnterpriseAdminLogDetailPage({
     // 只收相对 querystring(白名单式:去掉任何前导 / 或协议,防开放重定向)。
     const backSuffix = back && !back.includes('//') && !back.startsWith('/') ? `?${back}` : '';
     const backHref = `/enterprise-admin/logs${backSuffix}`;
+    const isDownload = log.action === 'CreateAsset' && log.format === 'platform';
     const detailHref = (logId: string) =>
         `/enterprise-admin/logs/${logId}${back ? `?back=${encodeURIComponent(back)}` : ''}`;
 
@@ -120,7 +121,7 @@ export default async function EnterpriseAdminLogDetailPage({
                     <Field label="上游素材/组 ID" value={upstreamAssetRow?.upstream_id} mono />
                     <Field label="返给客户 HTTP" value={log.http_status} />
                     <Field
-                        label="上游 HTTP"
+                        label={isDownload ? '素材源站 HTTP' : '上游 HTTP'}
                         value={
                             log.upstream_status != null
                                 ? `${log.upstream_status}${log.cache_hit ? '(缓存)' : ''}`
@@ -128,7 +129,10 @@ export default async function EnterpriseAdminLogDetailPage({
                         }
                     />
                     <Field label="总耗时" value={log.duration_ms != null ? `${log.duration_ms}ms` : null} />
-                    <Field label="上游耗时" value={log.upstream_ms != null ? `${log.upstream_ms}ms` : null} />
+                    <Field
+                        label={isDownload ? '下载耗时' : '上游耗时'}
+                        value={log.upstream_ms != null ? `${log.upstream_ms}ms` : null}
+                    />
                     <Field label="结果" value={log.outcome} />
                     <Field label="错误码" value={log.error_code} />
                     <Field label="客户 IP" value={log.client_ip} mono />
@@ -170,7 +174,9 @@ export default async function EnterpriseAdminLogDetailPage({
 
             {log.upstream_body && (
                 <section className="rounded-xl border border-gray-200 bg-white p-5">
-                    <h2 className="mb-3 text-sm font-semibold text-gray-900">上游响应(截断;内部资料,勿外发)</h2>
+                    <h2 className="mb-3 text-sm font-semibold text-gray-900">
+                        {isDownload ? '素材下载明细（耗时单位为毫秒）' : '上游响应(截断;内部资料,勿外发)'}
+                    </h2>
                     <pre className="max-h-96 overflow-auto rounded-md bg-gray-50 p-3 text-xs leading-relaxed text-gray-800">
                         {prettyJson(log.upstream_body)}
                     </pre>

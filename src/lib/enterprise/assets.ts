@@ -523,34 +523,92 @@ export async function storeAsset(input: StoreAssetInput) {
     });
 }
 
-const FETCH_TIMEOUT_MS = 30_000;
+const FETCH_TIMEOUT_MS = 120_000;
 
-/** CreateAsset 的 URL 抓取:SSRF 守门 + 超时 + 大小上限。返回字节 + mime。 */
+export interface AssetDownloadAttempt {
+    attempt: number;
+    http_status: number | null;
+    duration_ms: number;
+    headers_ms: number | null;
+    body_ms: number | null;
+    bytes: number;
+    error_code?: string;
+}
+
+function downloadError(e: unknown, signal: AbortSignal): AssetError {
+    if (e instanceof AssetError) return e;
+    if (signal.aborted || (e instanceof Error && e.name === 'TimeoutError')) {
+        return new AssetError('AssetDownloadTimeout', '素材下载超时，请稍后重试或在控制台上传本地文件', 504);
+    }
+    // 底层错误可能含签名 URL，不能直接写入对客响应或下载日志。
+    return new AssetError('AssetDownloadFailed', '素材下载失败，请检查链接是否可公开访问或稍后重试', 502);
+}
+
+/** 只重试素材 GET。每次的超时覆盖响应头和整个正文，返回后只执行一次存储和入库。 */
 export async function fetchAssetFromUrl(
     rawUrl: string,
     assetType: AssetType,
+    attempts: AssetDownloadAttempt[] = [],
 ): Promise<{ bytes: Buffer; mime: string }> {
     assertSafeExternalUrl(rawUrl);
-    const limits = assetLimits();
-    let res: Response;
-    try {
-        res = await fetch(rawUrl, { signal: AbortSignal.timeout(FETCH_TIMEOUT_MS), redirect: 'follow' });
-    } catch (e) {
-        throw new AssetError('InvalidParameter', `素材 URL 抓取失败: ${String(e).slice(0, 120)}`);
-    }
-    if (!res.ok) throw new AssetError('InvalidParameter', `素材 URL 返回 ${res.status}`);
-    const clen = Number(res.headers.get('content-length') || 0);
-    if (clen > limits.maxFileBytes) {
-        throw new AssetError('QuotaExceeded', `单文件超出上限(${Math.round(limits.maxFileBytes / 1024 / 1024)}MB)`);
-    }
-    const buf = Buffer.from(await res.arrayBuffer());
-    if (buf.length > limits.maxFileBytes) {
-        throw new AssetError('QuotaExceeded', `单文件超出上限(${Math.round(limits.maxFileBytes / 1024 / 1024)}MB)`);
-    }
-    if (buf.length === 0) throw new AssetError('InvalidParameter', '素材 URL 内容为空');
+    const { maxFileBytes } = assetLimits();
     const fallback: Record<AssetType, string> = { image: 'image/png', video: 'video/mp4', audio: 'audio/mpeg' };
-    const mime = (res.headers.get('content-type') || fallback[assetType]).split(';')[0].trim();
-    return { bytes: buf, mime };
+    for (let attempt = 1; ; attempt++) {
+        const started = Date.now();
+        const signal = AbortSignal.timeout(FETCH_TIMEOUT_MS);
+        const log: AssetDownloadAttempt = {
+            attempt,
+            http_status: null,
+            duration_ms: 0,
+            headers_ms: null,
+            body_ms: null,
+            bytes: 0,
+        };
+        try {
+            const res = await fetch(rawUrl, { signal, redirect: 'follow' });
+            log.headers_ms = Date.now() - started;
+            log.http_status = res.status;
+            if (!res.ok) {
+                void res.body?.cancel().catch(() => {});
+                if (res.status === 408 || res.status === 504)
+                    throw new AssetError('AssetDownloadTimeout', '素材源站响应超时，请稍后重试', 504);
+                if (res.status >= 500 || res.status === 429)
+                    throw new AssetError('AssetDownloadFailed', `素材源站返回 HTTP ${res.status}，请稍后重试`, 502);
+                throw new AssetError('InvalidParameter', `素材 URL 返回 ${res.status}`);
+            }
+            const tooLarge = () =>
+                new AssetError('QuotaExceeded', `单文件超出上限(${Math.round(maxFileBytes / 1024 / 1024)}MB)`);
+            if (Number(res.headers.get('content-length')) > maxFileBytes) {
+                void res.body?.cancel().catch(() => {});
+                throw tooLarge();
+            }
+            // 分块累计实际字节，即使没有 Content-Length 也及时截断。重试时丢弃上次的所有分块。
+            const chunks: Uint8Array[] = [];
+            const reader = res.body?.getReader();
+            while (reader) {
+                const { done, value } = await reader.read();
+                if (done) break;
+                log.bytes += value.byteLength;
+                if (log.bytes > maxFileBytes) {
+                    void reader.cancel().catch(() => {});
+                    throw tooLarge();
+                }
+                chunks.push(value);
+            }
+            if (!log.bytes) throw new AssetError('InvalidParameter', '素材 URL 内容为空');
+            const mime = (res.headers.get('content-type') || fallback[assetType]).split(';')[0].trim();
+            return { bytes: Buffer.concat(chunks, log.bytes), mime };
+        } catch (e) {
+            const failure = downloadError(e, signal);
+            log.error_code = failure.code;
+            if (failure.status < 500 || attempt >= 2) throw failure;
+        } finally {
+            log.duration_ms = Date.now() - started;
+            if (log.headers_ms !== null) log.body_ms = log.duration_ms - log.headers_ms;
+            attempts.push(log);
+        }
+        await new Promise((resolve) => setTimeout(resolve, 500));
+    }
 }
 
 /** 删客户 OSS 副本。配置已换桶(前缀对不上)→ 副本不在当前配置下,不动;失败不阻断。 */

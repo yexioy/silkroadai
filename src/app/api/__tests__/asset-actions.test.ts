@@ -159,6 +159,131 @@ describe('CreateAsset', () => {
     });
 });
 
+describe('CreateAsset 下载与入库', () => {
+    const source = 'https://example.org/clip.mp4?signature=private-value';
+    const create = () => POST(req('CreateAsset', { AssetType: 'Video', URL: source }));
+    const logRow = () => {
+        const calls = db.enterpriseRequestLog.create.mock.calls as unknown as Array<
+            [{ data: Record<string, unknown> }]
+        >;
+        return calls[0][0].data;
+    };
+    const download = vi.fn<typeof fetch>();
+
+    beforeEach(async () => {
+        const real = await vi.importActual<typeof import('@/lib/enterprise/assets')>('@/lib/enterprise/assets');
+        fetchAssetFromUrl.mockImplementationOnce(real.fetchAssetFromUrl);
+        storeAsset.mockResolvedValue({ id: 'asset-test' });
+        vi.stubGlobal('fetch', download);
+        vi.useFakeTimers();
+    });
+    afterEach(() => {
+        vi.useRealTimers();
+        vi.unstubAllGlobals();
+        vi.unstubAllEnvs();
+        vi.restoreAllMocks();
+        download.mockReset();
+    });
+
+    it('已收到 HTTP 200 的正文超时后换新 signal，从头下载且只入库一次', async () => {
+        const timeout = vi.spyOn(AbortSignal, 'timeout').mockImplementation((ms) => {
+            const controller = new AbortController();
+            setTimeout(() => controller.abort(new DOMException('expired', 'TimeoutError')), ms);
+            return controller.signal;
+        });
+        download
+            .mockImplementationOnce(async (_, init) => {
+                const stream = new ReadableStream<Uint8Array>({
+                    start(c) {
+                        c.enqueue(new Uint8Array([1, 2]));
+                        init!.signal!.addEventListener('abort', () =>
+                            c.error(new DOMException('aborted', 'AbortError')),
+                        );
+                    },
+                });
+                return new Response(stream);
+            })
+            .mockResolvedValueOnce(
+                new Response('complete', { headers: { 'content-type': 'video/mp4; charset=binary' } }),
+            );
+        const response = create();
+        await vi.advanceTimersByTimeAsync(119999);
+        expect(download).toHaveBeenCalledTimes(1);
+        expect(storeAsset).not.toHaveBeenCalled();
+        await vi.advanceTimersByTimeAsync(501);
+        expect((await response).status).toBe(200);
+        expect(timeout.mock.calls).toEqual([[120000], [120000]]);
+        expect(download.mock.calls[0][1]?.signal).not.toBe(download.mock.calls[1][1]?.signal);
+        expect(storeAsset).toHaveBeenCalledTimes(1);
+        expect(storeAsset).toHaveBeenCalledWith(
+            expect.objectContaining({ bytes: Buffer.from('complete'), mime: 'video/mp4' }),
+        );
+        const row = logRow();
+        expect(row.upstream_ms).toBe(120500);
+        expect(JSON.parse(String(row.upstream_body)).attempts).toMatchObject([
+            {
+                attempt: 1,
+                http_status: 200,
+                headers_ms: 0,
+                body_ms: 120000,
+                bytes: 2,
+                error_code: 'AssetDownloadTimeout',
+            },
+            { attempt: 2, http_status: 200, bytes: 8 },
+        ]);
+    });
+
+    it.each([
+        [new DOMException(source, 'TimeoutError'), 504, 'AssetDownloadTimeout'],
+        [new TypeError(source), 502, 'AssetDownloadFailed'],
+    ] as const)('连续两次连接异常后返回明确的火山错误 %s', async (error, status, code) => {
+        download.mockRejectedValue(error);
+        const response = create();
+        await vi.advanceTimersByTimeAsync(500);
+        const res = await response;
+        expect(res.status).toBe(status);
+        const j = await res.json();
+        expect(j.ResponseMetadata.Error).toMatchObject({ Code: code, Message: expect.stringContaining('重试') });
+        await vi.advanceTimersByTimeAsync(0);
+        expect(download).toHaveBeenCalledTimes(2);
+        expect(storeAsset).not.toHaveBeenCalled();
+        expect(logRow()).toMatchObject({ http_status: status, error_code: code });
+        expect(JSON.stringify(j) + logRow().upstream_body).not.toContain('private-value');
+    });
+
+    it('第一次源站临时不可用，第二次断流，返回 502 且不写素材', async () => {
+        download.mockResolvedValueOnce(new Response('busy', { status: 503 })).mockResolvedValueOnce(
+            new Response(
+                new ReadableStream({
+                    start(c) {
+                        c.error(new TypeError(source));
+                    },
+                }),
+            ),
+        );
+        const response = create();
+        await vi.advanceTimersByTimeAsync(500);
+        expect((await response).status).toBe(502);
+        expect(download).toHaveBeenCalledTimes(2);
+        expect(storeAsset).not.toHaveBeenCalled();
+    });
+
+    it.each([403, 404, 200])('源站 HTTP %i 的永久错误或空文件不重试', async (status) => {
+        download.mockResolvedValueOnce(new Response(null, { status }));
+        expect((await create()).status).toBe(400);
+        expect(download).toHaveBeenCalledTimes(1);
+        expect(storeAsset).not.toHaveBeenCalled();
+    });
+
+    it.each([true, false])('超限不重试，兼容是否有 Content-Length (%s)', async (declared) => {
+        vi.stubEnv('ENTERPRISE_MAX_ASSET_FILE_BYTES', '3');
+        download.mockResolvedValueOnce(new Response('1234', { headers: declared ? { 'content-length': '4' } : {} }));
+        expect((await (await create()).json()).ResponseMetadata.Error.Code).toBe('QuotaExceeded');
+        expect(download).toHaveBeenCalledTimes(1);
+        expect(storeAsset).not.toHaveBeenCalled();
+    });
+});
+
 describe('GetAsset / UpdateAsset / DeleteAsset', () => {
     it('GetAsset 非本人 → 404 AssetNotFound(查询带 user_id)', async () => {
         db.enterpriseAsset.findFirst.mockResolvedValue(null);

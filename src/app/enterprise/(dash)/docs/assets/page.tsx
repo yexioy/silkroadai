@@ -213,6 +213,16 @@ export default function EnterpriseAssetsDocsPage() {
                         </tbody>
                     </table>
                 </div>
+                <p>
+                    <Code>CreateAsset</Code> 每次下载最多等待 120 秒，包含接收完整文件的时间。
+                    下载超时、连接中断或源站临时出错时，平台会自动重新下载一次。建议客户端将读取超时设为 300
+                    秒，并确保链接在此期间有效。
+                </p>
+                <p>
+                    若两次下载均未成功，请查看 <Code>ResponseMetadata.Error</Code>。下载超时返回
+                    <Code>504 AssetDownloadTimeout</Code>，其他临时下载故障返回 <Code>502 AssetDownloadFailed</Code>。
+                    可稍后重试或在控制台上传本地文件。链接无效、无权访问或文件不符合要求时，请先修正素材再提交。
+                </p>
             </Section>
 
             <Section id="example" title="4. 示例:注册素材 → 建组 → 归组 → 生成引用">
@@ -254,7 +264,7 @@ curl -X POST ${BASE}/v1/video/generations \\
                         <b>
                             <Code>CreateAsset</Code> 同步入库,返回即 <Code>Active</Code>
                         </b>
-                        —— 不再需要轮询 <Code>GetAsset</Code> 等待就绪;素材 URL 不合格(不可下载 / 尺寸不合规)会直接 400
+                        —— 不再需要轮询 <Code>GetAsset</Code> 等待就绪;素材链接无效或尺寸不合规会直接返回 400
                         并说明原因。
                     </li>
                     <li>
