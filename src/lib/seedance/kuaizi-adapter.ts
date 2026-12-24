@@ -26,6 +26,7 @@
  * env(lazy 读):ENTERPRISE_KUAIZI_BASE_URL(缺省 https://aiopenapi.kuaizi.cn)/ ENTERPRISE_KUAIZI_KEY(kz-…)。
  */
 import 'server-only';
+import { VOLC_26_BASE } from './volc-models';
 import { NextResponse } from 'next/server';
 import { passthroughUpstreamError, sanitizeUpstreamText } from './upstream-error';
 
@@ -294,6 +295,7 @@ export async function pollKuaiziTask(
     }
     // 上游【已推导】的元数据优先于库里的提交参数(duration=-1 完成后给真实秒数;ratio 同理)。
     const upstreamMeta: Record<string, unknown> = {};
+    if (cfg.volcResponse && j.model === VOLC_26_BASE) upstreamMeta.model = j.model;
     if (typeof j.duration === 'number') upstreamMeta.duration = j.duration;
     if (typeof j.ratio === 'string' && j.ratio) upstreamMeta.ratio = j.ratio;
     if (typeof j.resolution === 'string' && j.resolution) upstreamMeta.resolution = j.resolution;

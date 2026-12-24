@@ -23,6 +23,7 @@ const { db, resolveEnterpriseAuth, fetchAssetFromUrl, storeAsset, deleteAssetFn 
         enterpriseUpstreamKey: { findUnique: vi.fn() },
         enterpriseRequestLog: { create: vi.fn(async () => ({})) },
         $transaction: vi.fn(),
+        $queryRaw: vi.fn(),
     },
     resolveEnterpriseAuth: vi.fn(),
     fetchAssetFromUrl: vi.fn(),
@@ -334,11 +335,16 @@ describe('素材组', () => {
     });
 
     it('DeleteAssetGroup:成员解除引用 + 删组(事务)', async () => {
-        db.enterpriseAssetGroup.findFirst.mockResolvedValue({ id: 'group-x' });
-        db.$transaction.mockResolvedValue([]);
+        db.$queryRaw.mockResolvedValueOnce([{ cascade_delete: false }]);
+        db.$transaction.mockImplementationOnce((fn) => fn(db));
         const res = await POST(req('DeleteAssetGroup', { Id: 'group-x' }));
         expect(res.status).toBe(200);
-        expect(db.$transaction).toHaveBeenCalled();
+        expect(db.enterpriseAsset.updateMany).toHaveBeenCalledWith({
+            where: { group_id: 'group-x', user_id: 'u1' },
+            data: { group_id: null },
+        });
+        expect(db.enterpriseAssetGroup.delete).toHaveBeenCalledWith({ where: { id: 'group-x', user_id: 'u1' } });
+        expect(db.$queryRaw).toHaveBeenCalledTimes(1);
     });
 
     it('GetAssetGroup 带 AssetCount', async () => {
@@ -714,5 +720,147 @@ describe('真人活体认证入口下架(2026-09-22,代码保留、env 恢复)',
             upstream_status: 500,
         });
         expect(String(rows[0].upstream_body)).toContain('rpc error');
+    });
+});
+
+describe('素材与素材组分页及严格模式', () => {
+    const Filter = { GroupType: 'AIGC', GroupIds: ['group-a', 'group-b'] };
+    const row = (id: string) => ({
+        id,
+        name: 'sample',
+        asset_type: 'image',
+        group_type: 'AIGC',
+        public_url: 'https://example.invalid/file',
+        customer_url: null,
+        created_at: new Date('2026-01-01T12:00:00Z'),
+    });
+    beforeEach(async () => {
+        vi.stubEnv('ENTERPRISE_UPSTREAM_ENC_KEY', 'a'.repeat(64));
+        const { encryptSecret } = await import('@/lib/enterprise/crypto');
+        db.enterpriseUpstreamKey.findUnique.mockResolvedValue({
+            deleted_at: null,
+            upstream_key_enc: encryptSecret('example'),
+        });
+    });
+    afterEach(() => vi.unstubAllEnvs());
+
+    it.each(['ListAssets', 'ListAssetGroups'])(
+        '%s 支持两种分页、末页无令牌，游标绑定账号、操作和筛选项',
+        async (action) => {
+            const table = action === 'ListAssets' ? db.enterpriseAsset : db.enterpriseAssetGroup;
+            table.findMany.mockResolvedValueOnce([row('b'), row('a')]).mockResolvedValueOnce([row('a')]);
+            const first = (await (await POST(req(action, { Filter, MaxResults: 1 }))).json()).Result;
+            expect(first).toEqual({ Items: [expect.objectContaining({ Id: 'b' })], NextToken: expect.any(String) });
+            expect(table.findMany).toHaveBeenCalledWith(
+                expect.objectContaining({ take: 2, orderBy: [{ created_at: 'desc' }, { id: 'desc' }] }),
+            );
+            const NextToken = first.NextToken;
+            const second = (await (await POST(req(action, { Filter, NextToken }))).json()).Result;
+            expect(second).toEqual({ Items: [expect.objectContaining({ Id: 'a' })] });
+            expect(table.findMany).toHaveBeenLastCalledWith(
+                expect.objectContaining({
+                    take: 11,
+                    where: expect.objectContaining({
+                        user_id: 'u1',
+                        AND: [
+                            {
+                                OR: [
+                                    { created_at: { lt: row('b').created_at } },
+                                    { created_at: row('b').created_at, id: { lt: 'b' } },
+                                ],
+                            },
+                        ],
+                    }),
+                }),
+            );
+            expect(table.count).not.toHaveBeenCalled();
+            expect((await POST(req(action, { Filter: { ...Filter, Name: 'different' }, NextToken }))).status).toBe(400);
+            expect(
+                (await POST(req(action === 'ListAssets' ? 'ListAssetGroups' : 'ListAssets', { Filter, NextToken })))
+                    .status,
+            ).toBe(400);
+            resolveEnterpriseAuth.mockResolvedValueOnce({
+                ok: true,
+                customer: { ...CUSTOMER.customer, userId: 'other' },
+            });
+            expect((await POST(req(action, { Filter, NextToken }))).status).toBe(400);
+            expect(table.findMany).toHaveBeenCalledTimes(2);
+            table.count.mockResolvedValueOnce(2);
+            table.findMany.mockResolvedValueOnce([row('a')]);
+            const numbered = await POST(req(action, { Filter, PageNumber: 2, PageSize: 1 }));
+            expect((await numbered.json()).Result).toEqual({
+                Items: [expect.objectContaining({ Id: 'a' })],
+                PageNumber: 2,
+                PageSize: 1,
+                TotalCount: 2,
+            });
+        },
+    );
+
+    it.each(['ListAssets', 'ListAssetGroups'])('%s 无效参数只有错误和请求号，不返回结果', async (action) => {
+        for (const body of [
+            {},
+            { Filter: {} },
+            { Filter, PageSize: 5 },
+            { Filter, PageNumber: 1 },
+            { Filter, PageNumber: 201, PageSize: 100 },
+            { Filter, MaxResults: 0 },
+            { Filter, MaxResults: 101 },
+            { Filter, MaxResults: 1.5 },
+            { Filter, NextToken: 'bogus' },
+            { Filter, MaxResults: 10, PageNumber: 1, PageSize: 10 },
+            { Filter, NextToken: 'bad', PageNumber: 1, PageSize: 10 },
+            { Filter: { GroupType: 'AIGC', GroupIds: [null] } },
+        ]) {
+            const res = await POST(req(action, body));
+            expect(res.status).toBe(400);
+            const json = await res.json();
+            expect(json.ResponseMetadata.RequestId).toBeTruthy();
+            expect(json.ResponseMetadata.Error.Code).toBeTruthy();
+            expect(json.ResponseMetadata.Error.Message).toBeTruthy();
+            expect(json).not.toHaveProperty('Result');
+        }
+        expect(db.enterpriseAssetGroup.findMany).not.toHaveBeenCalled();
+        expect(db.enterpriseAsset.findMany).not.toHaveBeenCalled();
+    });
+
+    it('字段大小写错误先于写入与已关闭的认证服务检查', async () => {
+        const params = { AssetType: 'Image', URL: 'https://example.invalid/1.jpg' };
+        for (const key of ['group_id', 'groupId', 'asset_type', 'url']) {
+            const res = await POST(req('CreateAsset', { ...params, [key]: 'bad' }));
+            expect(res.status).toBe(400);
+            expect(await res.json()).not.toHaveProperty('Result');
+        }
+        expect((await POST(req('GetVisualValidateResult', { byted_token: 'wrong' }))).status).toBe(400);
+        expect(fetchAssetFromUrl).not.toHaveBeenCalled();
+        expect(storeAsset).not.toHaveBeenCalled();
+    });
+
+    it('混合修改不可变的媒体字段被完整拒绝', async () => {
+        const res = await POST(
+            req('UpdateAsset', {
+                Id: 'asset-x',
+                Name: 'new',
+                GroupId: 'group-b',
+                AssetType: 'Video',
+                URL: 'https://example.invalid/x',
+            }),
+        );
+        expect(res.status).toBe(400);
+        expect(db.enterpriseAsset.updateMany).not.toHaveBeenCalled();
+    });
+    it('严格模式创建的组固化删除规则，存量组保持解组', async () => {
+        db.enterpriseAssetGroup.create.mockImplementation(({ data }) => Promise.resolve(data));
+        await POST(req('CreateAssetGroup', { Name: 'g' }));
+        expect(db.enterpriseAssetGroup.create).toHaveBeenCalledWith({
+            data: expect.objectContaining({ cascade_delete: true }),
+        });
+        db.$transaction.mockImplementationOnce((fn) => fn(db));
+        db.$queryRaw.mockResolvedValueOnce([{ cascade_delete: false }]);
+        expect((await POST(req('DeleteAssetGroup', { Id: 'old' }))).status).toBe(200);
+        expect(db.enterpriseAsset.updateMany).toHaveBeenCalledWith({
+            where: { group_id: 'old', user_id: 'u1' },
+            data: { group_id: null },
+        });
     });
 });

@@ -5,7 +5,10 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 const { db, uploadImage, deleteImage, getOssConfig, uploadToCustomerOss, deleteFromCustomerOss } = vi.hoisted(() => ({
     db: {
+        $queryRaw: vi.fn(),
+        $transaction: vi.fn(),
         enterpriseAsset: {
+            updateMany: vi.fn(),
             count: vi.fn(),
             aggregate: vi.fn(),
             create: vi.fn(),
@@ -13,7 +16,7 @@ const { db, uploadImage, deleteImage, getOssConfig, uploadToCustomerOss, deleteF
             findMany: vi.fn(),
             delete: vi.fn(),
         },
-        enterpriseAssetGroup: { findFirst: vi.fn(), findMany: vi.fn() },
+        enterpriseAssetGroup: { delete: vi.fn(), findFirst: vi.fn(), findMany: vi.fn() },
     },
     uploadImage: vi.fn(),
     deleteImage: vi.fn(),
@@ -37,6 +40,8 @@ import {
     newAssetId,
     storeAsset,
     deleteAsset,
+    deleteAssetGroup,
+    updateAssetInfo,
     resolveAssetRefs,
     validateAssetMedia,
     readImageDims,
@@ -483,5 +488,68 @@ describe('resolveAssetRefs(生成引用)', () => {
             const out = await resolveAssetRefs({ model: 'm', images: [`asset://${A1}`] }, 'u1');
             expect((out.images as string[])[0]).toBe('https://r2/a1.png');
         });
+    });
+});
+
+describe('固定组的删除和归属', () => {
+    beforeEach(() => {
+        db.$transaction.mockImplementation((fn) => fn(db));
+        deleteImage.mockResolvedValue(undefined);
+    });
+    it('按用户删组，事务成功后才清理文件', async () => {
+        db.$queryRaw.mockResolvedValueOnce([{ cascade_delete: true }]).mockResolvedValueOnce([
+            { r2_key: 'a', customer_url: null },
+            { r2_key: 'b', customer_url: null },
+        ]);
+        db.enterpriseAssetGroup.delete.mockImplementationOnce(async () => expect(deleteImage).not.toHaveBeenCalled());
+        await deleteAssetGroup('u1', 'group-a', true);
+        expect(db.$queryRaw.mock.calls[1].slice(1)).toEqual(['group-a', 'u1']);
+        expect(db.enterpriseAssetGroup.delete).toHaveBeenCalledWith({ where: { id: 'group-a', user_id: 'u1' } });
+        expect(deleteImage).toHaveBeenCalledTimes(2);
+        expect(db.enterpriseAsset.updateMany).not.toHaveBeenCalled();
+    });
+    it('事务失败不清理文件，控制台未确认时不删除固定组', async () => {
+        db.$queryRaw
+            .mockResolvedValueOnce([{ cascade_delete: true }])
+            .mockResolvedValueOnce([{ r2_key: 'a', customer_url: null }]);
+        db.enterpriseAssetGroup.delete.mockRejectedValueOnce(new Error('rollback'));
+        await expect(deleteAssetGroup('u1', 'group-a', true)).rejects.toThrow('rollback');
+        db.$queryRaw.mockResolvedValueOnce([{ cascade_delete: true }]);
+        await expect(deleteAssetGroup('u1', 'group-a', false)).rejects.toMatchObject({ status: 409 });
+        expect(deleteImage).not.toHaveBeenCalled();
+        expect(db.enterpriseAssetGroup.delete).toHaveBeenCalledTimes(1);
+    });
+    it.each([
+        ['group-a', null],
+        [null, 'group-a'],
+    ])('不可移入或移出固定组 %#', async (from, to) => {
+        db.enterpriseAsset.findFirst.mockResolvedValueOnce({ group_id: from });
+        db.$queryRaw.mockResolvedValueOnce([{ cascade_delete: true }]);
+        await expect(updateAssetInfo('u1', 'asset-a', { name: 'new', group_id: to })).rejects.toMatchObject({
+            code: 'InvalidParameter',
+        });
+        expect(db.enterpriseAsset.updateMany).not.toHaveBeenCalled();
+    });
+    it('旧组可移出，上传途中组被删除则清理新文件并拒绝入库', async () => {
+        db.enterpriseAsset.findFirst.mockResolvedValueOnce({ group_id: 'group-a' });
+        db.$queryRaw.mockResolvedValueOnce([{ cascade_delete: false }]).mockResolvedValueOnce([]);
+        await updateAssetInfo('u1', 'asset-a', { group_id: null });
+        expect(db.enterpriseAsset.updateMany).toHaveBeenCalledWith({
+            where: { user_id: 'u1', id: 'asset-a', group_id: 'group-a' },
+            data: { group_id: null },
+        });
+        db.enterpriseAssetGroup.findFirst.mockResolvedValueOnce({ id: 'group-a' });
+        await expect(
+            storeAsset({
+                userId: 'u1',
+                groupId: 'group-a',
+                assetType: 'image',
+                name: 'sample',
+                bytes: OK_PNG,
+                mime: 'image/png',
+            }),
+        ).rejects.toMatchObject({ status: 404 });
+        expect(db.enterpriseAsset.create).not.toHaveBeenCalled();
+        expect(deleteImage).toHaveBeenCalledTimes(1);
     });
 });

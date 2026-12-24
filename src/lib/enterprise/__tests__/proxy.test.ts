@@ -114,6 +114,46 @@ describe('企业火山 Seedance 2.6', () => {
         );
     });
 
+    it.each([
+        { frames: 30 },
+        { frames: 21 },
+        { frames: 725 },
+        { frames: '29' },
+        { frames: 25.5 },
+        { service_tier: 'flex' },
+        ...['asset://', 'ASSET://  ', 'asset://group-20260101000000-012345', 'asset://asset-missing'].map((url) => ({
+            content: [{ ...image, image_url: { url } }],
+        })),
+    ])('不支持的参数或素材同步拒绝并返回可检索请求号 %#', async (extra) => {
+        callerHasVolc.mockResolvedValueOnce(true);
+        const response = await submit(extra);
+        const json = await response.json();
+        expect(response.status).toBe(400);
+        expect(json.error.code).toBeTruthy();
+        expect(json.error.message).toBeTruthy();
+        expect(json.request_id).toBeTruthy();
+        expect(response.headers.get('x-request-id')).toBe(json.request_id);
+        expect(json).not.toHaveProperty('id');
+        expect(submitVolcVideo).not.toHaveBeenCalled();
+        expect(db.seedanceVideoTask.create).not.toHaveBeenCalled();
+        expect(estimateEnterpriseCostCny).not.toHaveBeenCalled();
+        await vi.waitFor(() =>
+            expect(db.enterpriseRequestLog.create).toHaveBeenCalledWith({
+                data: expect.objectContaining({ id: json.request_id, http_status: 400 }),
+            }),
+        );
+    });
+
+    it('2.6 短名、合法帧数与默认服务档位正常提交', async () => {
+        callerHasVolc.mockResolvedValueOnce(true);
+        const res = await submit({ model: 'doubao-seedance-2-6', frames: 121, service_tier: 'default' });
+        expect(res.status).toBe(200);
+        expect(submitVolcVideo).toHaveBeenCalledWith(
+            expect.objectContaining({ frames: 121 }),
+            expect.objectContaining({ clientModel: 'doubao-seedance-2.6' }),
+        );
+    });
+
     it('纯音频参考，省略时长时按 30s 预估，提交和落库均为 -1', async () => {
         const r = await submit({ content: [audio] });
         expect(r.status).toBe(200);

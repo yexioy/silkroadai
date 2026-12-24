@@ -4,6 +4,7 @@ import type { SeedanceVariant, SeedanceModelSpec } from './cn-adapter';
 // 2.6 复用 2.5 的费率和折扣，分辨率、样片、时长默认值则按具体模型区分。
 export const VOLC_MODEL = 'doubao-seedance-2.0';
 export const VOLC_26 = 'doubao-seedance-2.6';
+export const VOLC_26_BASE = 'doubao-seedance-2-6';
 
 interface VolcModel {
     upstream: string;

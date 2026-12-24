@@ -46,7 +46,7 @@
  */
 import 'server-only';
 import { NextResponse } from 'next/server';
-import { VOLC_26, VOLC_MODELS } from './volc-models';
+import { VOLC_26, VOLC_26_BASE, VOLC_MODELS } from './volc-models';
 import { type SeedanceVariant } from './cn-adapter';
 import { rememberVolcId, toUpstreamTask } from '@/lib/enterprise/volc-id-map';
 import {
@@ -175,7 +175,7 @@ function unified26Config(): KuaiziConfig | null {
 // 切换只作用于新提交。滚动发布先启用两套轮询，再更改此开关。
 const ROUTES_26 = {
     kuaizi: { prefix: KUAIZI_26_PREFIX, config: kuaizi26Config, model: VOLC_MODELS[VOLC_26].upstream },
-    unified: { prefix: UNIFIED_26_PREFIX, config: unified26Config, model: 'doubao-seedance-2-6' },
+    unified: { prefix: UNIFIED_26_PREFIX, config: unified26Config, model: VOLC_26_BASE },
 };
 function submitRoute26() {
     const provider = process.env.ENTERPRISE_VOLC_26_PROVIDER?.trim() || 'kuaizi';

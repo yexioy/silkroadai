@@ -40,7 +40,7 @@ import {
     isVolcModelWithdrawn,
     WITHDRAWN_VOLC_HINT,
 } from '@/lib/seedance/volc-adapter';
-import { VOLC_26 } from '@/lib/seedance/volc-models';
+import { VOLC_26, VOLC_26_BASE } from '@/lib/seedance/volc-models';
 import { callerHasVolc, resolveEnterpriseAuth, getUpstreamKeyForUser, type EnterpriseCustomer } from './keys';
 import { toUpstreamId } from './volc-id-map';
 import { DraftTaskError, extractDraftTaskRef } from '@/lib/seedance/draft-task';
@@ -279,8 +279,16 @@ export function isEnterpriseFlavor(): boolean {
     return process.env.PORTAL_FLAVOR === 'seedance-enterprise';
 }
 
-const errJson = (status: number, code: string, message: string) =>
-    NextResponse.json({ error: { code, message, type: 'invalid_request_error' } }, { status });
+const localErrorIds = new WeakMap<NextResponse, string>();
+const errJson = (status: number, code: string, message: string) => {
+    const requestId = randomUUID();
+    const response = NextResponse.json(
+        { request_id: requestId, error: { code, message, type: 'invalid_request_error' } },
+        { status, headers: { 'X-Request-Id': requestId } },
+    );
+    localErrorIds.set(response, requestId);
+    return response;
+};
 
 /** /v1 分发:models / 提交 / 轮询,其余 404。 */
 export async function handleEnterpriseV1(req: NextRequest, path: string): Promise<NextResponse> {
@@ -367,6 +375,7 @@ async function handleDeleteTask(req: NextRequest, taskId: string): Promise<NextR
     const ctx = newRequestLogCtx('delete', 'ark', req);
     ctx.taskId = taskId;
     const res = await handleDeleteTaskInner(req, taskId, ctx);
+    ctx.logId = localErrorIds.get(res);
     writeRequestLog(ctx, res);
     return res;
 }
@@ -454,6 +463,7 @@ export async function handleEnterpriseArkV3(req: NextRequest, path: string): Pro
                     owned_by: 'doubao',
                     type: 'video_generation',
                 },
+                { id: VOLC_26_BASE, object: 'model', owned_by: 'doubao', type: 'video_generation' },
                 { id: VOLC_MODELS[VOLC_26].upstream, object: 'model', owned_by: 'doubao', type: 'video_generation' },
             ],
         });
@@ -658,6 +668,8 @@ async function translateVolcAssetRefs(
                 inlined += 1;
                 return dataUrlToR2(v);
             }
+            if (platformOnly && /^asset:\/\/\s*$/i.test(v.trim()))
+                throw new AssetError('InvalidParameter', 'asset:// 素材 ID 不能为空', 400);
             const m = v.match(ASSET_URI);
             if (!m) return v;
             // 2.6 的独立账号不能使用旧账号的素材号。平台引用已按客户归属解析为 URL。
@@ -687,6 +699,7 @@ async function handleSubmit(req: NextRequest, format: ClientFormat = 'v1'): Prom
     // 这里统一写行(fire-and-forget,绝不影响客户响应)。
     const ctx = newRequestLogCtx('submit', format, req);
     const res = await handleSubmitInner(req, format, ctx);
+    ctx.logId = localErrorIds.get(res);
     writeRequestLog(ctx, res);
     return res;
 }
@@ -714,6 +727,8 @@ async function handleSubmitInner(req: NextRequest, format: ClientFormat, ctx: Re
         console.warn('[enterprise-proxy] submit body not JSON', { format, bytes: rawBody.length });
         return errJson(400, 'invalid_json', 'request body must be JSON');
     }
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+        return errJson(400, 'invalid_request', 'request body must be a JSON object');
     console.log('[enterprise-proxy] submit received', {
         format,
         model: typeof body.model === 'string' ? body.model : null,
@@ -731,7 +746,10 @@ async function handleSubmitInner(req: NextRequest, format: ClientFormat, ctx: Re
 
     // ark 面严格契约:未声明顶层字段 → 400(在任何 body 变换前,按原始键判)。
     if (format === 'ark') {
-        const unknown = Object.keys(body).filter((k) => !ARK_ALLOWED_FIELDS.has(k));
+        const acceptsFrames = normalizeArkModel(String(body.model || ''), callerIsVolc) === VOLC_26;
+        const unknown = Object.keys(body).filter(
+            (k) => !ARK_ALLOWED_FIELDS.has(k) && !(acceptsFrames && k === 'frames'),
+        );
         // volc =「原生火山」渠道:未知字段不由我们判,原样交给火山判 —— 我们的白名单
         // 只会越来越落后于上游(2026-08-26 实测:bitrate_mode / camera_fixed /
         // service_tier / priority 四个官方字段我们要么 400 要么静默丢)。只落日志。
@@ -796,6 +814,32 @@ async function handleSubmitInner(req: NextRequest, format: ClientFormat, ctx: Re
     ctx.keyId = cust.keyId;
 
     const is26 = model === VOLC_26;
+    if (is26) {
+        const frames = body.frames;
+        if (
+            frames !== undefined &&
+            (typeof frames !== 'number' ||
+                !Number.isSafeInteger(frames) ||
+                frames < 25 ||
+                frames > 721 ||
+                (frames - 25) % 4 !== 0)
+        ) {
+            return errJson(400, 'invalid_request', 'frames must be 25 + 4n (25–721, integer n ≥ 0)');
+        }
+        if (body.service_tier !== undefined && body.service_tier !== 'default') {
+            return errJson(400, 'invalid_request', 'unsupported service_tier for Seedance 2.6, use default');
+        }
+        // 在解引用、文件转存和创建付费任务前拒绝空引用及将组号用作单个素材的请求。
+        if (Array.isArray(body.content)) {
+            for (const item of body.content) {
+                if (!['image_url', 'video_url', 'audio_url'].includes(item?.type)) continue;
+                const url = item[item.type]?.url;
+                if (typeof url === 'string' && /^asset:\/\/(?:\s*$|group-)/i.test(url.trim())) {
+                    return errJson(400, 'invalid_request', 'asset:// requires a non-empty asset ID, not a group ID');
+                }
+            }
+        }
+    }
     if (
         is26 &&
         (body.draft === true ||
@@ -1072,6 +1116,7 @@ async function handlePoll(req: NextRequest, taskId: string, format: ClientFormat
     const ctx = newRequestLogCtx('poll', format, req);
     ctx.taskId = taskId;
     const res = await handlePollInner(req, taskId, format, ctx);
+    ctx.logId = localErrorIds.get(res);
     if (shouldLogPoll(ctx, res.status)) writeRequestLog(ctx, res);
     return res;
 }

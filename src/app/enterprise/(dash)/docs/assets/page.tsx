@@ -155,7 +155,7 @@ export default function EnterpriseAssetsDocsPage() {
                                 <Td>
                                     <Code>UpdateAsset</Code>
                                 </Td>
-                                <Td>Id、Name?、Description?、GroupId?(null 解组)</Td>
+                                <Td>Id、Name?、Description?。仅非固定组可用 GroupId 换组或传 null 解组</Td>
                                 <Td>{`{Id}`}</Td>
                             </tr>
                             <tr>
@@ -170,10 +170,9 @@ export default function EnterpriseAssetsDocsPage() {
                                     <Code>ListAssets</Code>
                                 </Td>
                                 <Td>
-                                    GroupId?、AssetType?、GroupType?(缺省 AIGC;查真人素材须显式
-                                    LivenessFace)、PageNumber?(默认1)、PageSize?(默认20,≤100)
+                                    Filter（GroupType、GroupIds?、Name?、Statuses?）、AssetType?、GroupId? 和分页参数
                                 </Td>
-                                <Td>{`{Items:[…], Total, PageNumber, PageSize}`}</Td>
+                                <Td>{`{Items:[…], NextToken?} 或页码结果`}</Td>
                             </tr>
                             <tr>
                                 <Td>
@@ -187,7 +186,7 @@ export default function EnterpriseAssetsDocsPage() {
                                     <Code>GetAssetGroup</Code>
                                 </Td>
                                 <Td>Id</Td>
-                                <Td>组详情 + AssetCount</Td>
+                                <Td>组详情、AssetCount 和 CascadeDelete</Td>
                             </tr>
                             <tr>
                                 <Td>
@@ -201,18 +200,50 @@ export default function EnterpriseAssetsDocsPage() {
                                     <Code>DeleteAssetGroup</Code>
                                 </Td>
                                 <Td>Id</Td>
-                                <Td>{`{}`}(仅解散组,素材保留为未分组)</Td>
+                                <Td>{`{}`}（删除前请核对 CascadeDelete）</Td>
                             </tr>
                             <tr>
                                 <Td>
                                     <Code>ListAssetGroups</Code>
                                 </Td>
-                                <Td>GroupType?(缺省 AIGC)、PageNumber?、PageSize?</Td>
-                                <Td>{`{Items:[…], Total, …}`}</Td>
+                                <Td>Filter（GroupType、GroupIds?、Name?）和分页参数</Td>
+                                <Td>{`{Items:[…], NextToken?} 或页码结果`}</Td>
                             </tr>
                         </tbody>
                     </table>
                 </div>
+                <p>
+                    参数名区分大小写。请使用 <Code>GroupId</Code>、<Code>AssetType</Code> 和 <Code>URL</Code>。
+                    取建组响应中的 <Code>Result.Id</Code> 作为组号，<Code>Filter.GroupIds</Code>{' '}
+                    只接受字符串数组。无组号时请省略该字段。
+                </p>
+                <p>
+                    <b>删除前先确认组的规则。</b> 已开通火山的账号新建的组为固定组。通过
+                    <Code>GetAssetGroup</Code> 或 <Code>ListAssetGroups</Code> 查询，
+                    <Code>CascadeDelete=true</Code>{' '}
+                    表示删除组会同时删除组内所有素材，无法恢复。创建素材时指定该组，之后不能移入、移出或解组。
+                    <Code>CascadeDelete=false</Code> 的旧组和普通组仍可换组，删除组后素材保留为未分组。
+                    更新名称或描述时请勿传 <Code>AssetType</Code>、<Code>URL</Code>。
+                </p>
+                <p>
+                    <b>两种列表接口均支持下列分页方式。</b> 已开通火山的账号须传
+                    <Code>Filter.GroupType</Code>，虚拟组填 <Code>AIGC</Code>，真人组填 <Code>LivenessFace</Code>。
+                    两种分页参数混用会返回 400。
+                </p>
+                <ul className="list-disc space-y-1 pl-5">
+                    <li>
+                        游标分页首次传 <Code>MaxResults</Code>（1 到 100）。后续将上次返回的{' '}
+                        <Code>Result.NextToken</Code>
+                        原样传给 <Code>NextToken</Code>
+                        ，保持项目与筛选条件一致，直到响应省略该字段。火山账号不传分页参数时默认使用游标分页，每页 10
+                        条。
+                    </li>
+                    <li>
+                        页码分页同时传 <Code>PageNumber</Code> 和 <Code>PageSize</Code>，分别为从 1 开始的整数和 1 到
+                        100 的整数。 返回 Items、TotalCount、PageNumber、PageSize。火山账号翻阅超过 20000 条请使用游标。
+                        其他账号未指定分页时仍返回第 1 页，每页 20 条，并保留 Total。
+                    </li>
+                </ul>
                 <p>
                     <Code>CreateAsset</Code> 每次下载最多等待 120 秒，包含接收完整文件的时间。
                     下载超时、连接中断或源站临时出错时，平台会自动重新下载一次。建议客户端将读取超时设为 300
@@ -225,23 +256,23 @@ export default function EnterpriseAssetsDocsPage() {
                 </p>
             </Section>
 
-            <Section id="example" title="4. 示例:注册素材 → 建组 → 归组 → 生成引用">
-                <Pre>{`# 注册素材(URL 需公网可抓;本地文件请在控制台「素材库」页直接上传)
-curl -X POST "${BASE}/api?Action=CreateAsset&Version=2024-01-01&ns=asset_manager" \\
-  -H "Authorization: Bearer sk-ent-…" -H "Content-Type: application/json" \\
-  -d '{"AssetType":"Image","URL":"https://…/hero.png","Name":"主角图"}'
-# → Result.Id = "asset-…"
-
-# 建素材组
+            <Section id="example" title="4. 建组、上传素材、查询并引用">
+                <Pre>{`# 建素材组
 curl -X POST "${BASE}/api?Action=CreateAssetGroup&Version=2024-01-01&ns=asset_manager" \\
   -H "Authorization: Bearer sk-ent-…" -H "Content-Type: application/json" \\
   -d '{"Name":"主角参考组"}'
 # → Result.Id = "group-…"
 
-# 素材归组
-curl -X POST "${BASE}/api?Action=UpdateAsset&Version=2024-01-01&ns=asset_manager" \\
+# 注册素材(URL 需公网可抓;本地文件请在控制台「素材库」页直接上传)
+curl -X POST "${BASE}/api?Action=CreateAsset&Version=2024-01-01&ns=asset_manager" \\
   -H "Authorization: Bearer sk-ent-…" -H "Content-Type: application/json" \\
-  -d '{"Id":"asset-…","GroupId":"group-…"}'
+  -d '{"GroupId":"group-…","AssetType":"Image","URL":"https://…/hero.png","Name":"主角图"}'
+# → Result.Id = "asset-…"
+
+# 游标分页查询素材
+curl -X POST "${BASE}/api?Action=ListAssets&Version=2024-01-01&ns=asset_manager" \\
+  -H "Authorization: Bearer sk-ent-…" -H "Content-Type: application/json" \\
+  -d '{"Filter":{"GroupType":"AIGC","GroupIds":["group-…"]},"MaxResults":10}'
 
 # 生成里引用整组
 curl -X POST ${BASE}/v1/video/generations \\
@@ -253,12 +284,8 @@ curl -X POST ${BASE}/v1/video/generations \\
                 </p>
             </Section>
 
-            <Section id="volc-channel-assets" title="4.5 火山渠道的素材库(2026-09-22 起与其它渠道一致)">
-                <p>
-                    若您使用的是<b>火山渠道</b>(<Code>doubao-seedance-*</Code> 系模型),上述 10 个 Action
-                    的契约、字段、调用方式与其它渠道<b>完全一致</b>,素材同样由平台托管(2026-09-22
-                    起,此前的火山私域库已停用):
-                </p>
+            <Section id="volc-channel-assets" title="4.5 火山渠道的素材库">
+                <p>火山渠道的素材由平台托管。请特别留意上文的固定组、必填筛选条件和分页规则。</p>
                 <ul className="list-disc space-y-1 pl-5">
                     <li>
                         <b>
@@ -294,7 +321,7 @@ curl -X POST ${BASE}/v1/video/generations \\
                     <li>
                         建组时传 <Code>{`"GroupType":"LivenessFace"`}</Code> 即真人素材组(缺省 <Code>AIGC</Code>
                         );列表对齐火山官方语义 —— <b>缺省只列 AIGC</b>,查真人组/素材须显式传{' '}
-                        <Code>{`"GroupType":"LivenessFace"`}</Code>(顶层或 <Code>Filter</Code> 内均可)。
+                        <Code>Filter.GroupType</Code> 为 <Code>LivenessFace</Code>。
                     </li>
                     <li>
                         真人视觉认证流程(火山渠道)见{' '}

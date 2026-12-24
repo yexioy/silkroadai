@@ -15,7 +15,7 @@
  *  - model 用火山 id(doubao-seedance-2-0-260128 等)。
  */
 
-import { VOLC_26, VOLC_MODELS } from '@/lib/seedance/volc-models';
+import { VOLC_26, VOLC_26_BASE, VOLC_MODELS } from '@/lib/seedance/volc-models';
 
 /** 火山 model id ↔ 我们内部归一短名。key 小写匹配。 */
 const ARK_TO_INTERNAL: Record<string, string> = {
@@ -25,6 +25,7 @@ const ARK_TO_INTERNAL: Record<string, string> = {
     // 2.6 只在火山渠道提供。列表筛选与提交共用归一规则，权限由 resolveEnterpriseAuth 校验。
     [VOLC_MODELS[VOLC_26].upstream]: VOLC_26,
     [VOLC_26]: VOLC_26,
+    [VOLC_26_BASE]: VOLC_26,
     // 国内版 seedance 2.5(2026-08-07)
     'doubao-seedance-2-5-260628': 'seedance-2-5',
     'doubao-seedance-2-5': 'seedance-2-5',
@@ -201,6 +202,7 @@ export interface ArkSubmittedParams {
 
 /** 上游(火山方舟原生体)带出来的元数据(上游未给的项走火山官方默认值)。 */
 export interface VolcArkMeta {
+    model?: string;
     framespersecond?: number | null;
     generateAudio?: boolean | null;
     executionExpiresAfter?: number | null;
@@ -263,7 +265,11 @@ export function buildArkTaskResponse(inp: ArkTaskResponseInput): Record<string, 
         // 给客户脚本的**别名**,不引入第二套号。⚠️ 绝不能填上游的 vendor_task_id:
         // 落非方舟时那是 tsk-… 形,既过不了客户正则,又泄露中间层(#271)。
         ...(inp.volcMeta ? { upstream_id: inp.taskId } : {}),
-        model: arkModelEcho(inp.internalModel),
+        // 仅接受实际返回且属于本任务的公开模型名。无此证据时保持历史回显。
+        model:
+            inp.internalModel === VOLC_26 && inp.volcMeta?.model === VOLC_26_BASE
+                ? VOLC_26_BASE
+                : arkModelEcho(inp.internalModel),
         status: inp.status,
         created_at: Math.floor(inp.createdAt.getTime() / 1000),
         updated_at: nowSec,
@@ -393,6 +399,7 @@ export function upstreamNum(v: unknown): number | null {
 }
 export function upstreamArkMeta(j: Record<string, unknown> | null): VolcArkMeta {
     return {
+        model: upstreamStr(j?.model) ?? undefined,
         framespersecond: upstreamNum(j?.framespersecond),
         generateAudio: typeof j?.generate_audio === 'boolean' ? j.generate_audio : null,
         executionExpiresAfter: upstreamNum(j?.execution_expires_after),

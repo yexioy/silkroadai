@@ -61,9 +61,14 @@ describe('/enterprise/docs 火山渠道章节', () => {
     });
 
     // 2026-08-26 客户实测报障的三条,文档都要写清楚,否则同样的问题会再来一遍。
-    it('写明 ratio 不传=不指定、火山官方参数一律透传', () => {
+    it('写明 ratio 省略规则、火山 2.6 参数约束与校验错误的追踪方式', () => {
         expect(html).toContain('不传就是「不指定」');
-        expect(html).toContain('火山官方参数一律透传');
+        expect(html).toContain('service_tier');
+        expect(html).toContain('不支持');
+        expect(html).toContain('flex');
+        expect(html).toContain('25 + 4n');
+        expect(html).toContain('X-Request-Id');
+        expect(html).not.toContain('火山官方参数一律透传');
         // duration:-1 完成后要回显真实秒数(2026-08-26 客户报障)
         expect(html).toContain('模型实际选定的秒数');
         expect(html).toContain('bitrate_mode');

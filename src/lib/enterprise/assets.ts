@@ -10,6 +10,7 @@
 import 'server-only';
 import { randomBytes } from 'node:crypto';
 import { prisma } from '@/lib/db';
+import type { Prisma } from '@prisma/client';
 import { uploadImage, deleteImage } from '@/lib/r2/client';
 import { deleteFromCustomerOss, ossPublicUrl, uploadToCustomerOss } from '@/lib/oss/client';
 import { getOssConfig } from '@/lib/oss/store';
@@ -505,22 +506,33 @@ export async function storeAsset(input: StoreAssetInput) {
     const key = `enterprise-assets/${input.userId}/${id}.${ext}`;
     const publicUrl = await uploadImage(key, bytes, mime);
     const customerUrl = await maybeStoreAssetToCustomerOss(input.userId, key, bytes, mime);
-    return prisma.enterpriseAsset.create({
-        data: {
-            id,
-            user_id: input.userId,
-            group_id: input.groupId ?? null,
-            asset_type: input.assetType,
-            name: input.name,
-            description: input.description ?? null,
-            r2_key: key,
-            public_url: publicUrl,
-            customer_url: customerUrl,
-            mime,
-            bytes: bytes.length,
-            source_url: input.sourceUrl ?? null,
-        },
-    });
+    const data = {
+        id,
+        user_id: input.userId,
+        group_id: input.groupId ?? null,
+        asset_type: input.assetType,
+        name: input.name,
+        description: input.description ?? null,
+        r2_key: key,
+        public_url: publicUrl,
+        customer_url: customerUrl,
+        mime,
+        bytes: bytes.length,
+        source_url: input.sourceUrl ?? null,
+    };
+    if (!input.groupId) return prisma.enterpriseAsset.create({ data });
+    // 上传可能耗时数分钟。只在写入时锁定组，避免与删组交错留下孤立引用。
+    const groupId = input.groupId;
+    try {
+        return await prisma.$transaction(async (tx) => {
+            await lockGroup(tx, input.userId, groupId);
+            return tx.enterpriseAsset.create({ data });
+        });
+    } catch (e) {
+        if (e instanceof AssetError && e.code === 'GroupNotFound')
+            await removeAssetFiles(input.userId, [{ r2_key: key, customer_url: customerUrl }]);
+        throw e;
+    }
 }
 
 const FETCH_TIMEOUT_MS = 120_000;
@@ -616,6 +628,76 @@ async function deleteCustomerCopy(userId: string, key: string, customerUrl: stri
     const config = await getOssConfig(userId);
     if (!config || customerUrl !== ossPublicUrl(config, key)) return;
     await deleteFromCustomerOss(config, key);
+}
+
+type StoredFiles = { r2_key: string; customer_url: string | null };
+
+async function removeAssetFiles(userId: string, rows: StoredFiles[]) {
+    // 对象存储操作在事务提交后执行，限制单批并发；清理失败不恢复已删除的数据库引用。
+    for (let start = 0; start < rows.length; start += 8) {
+        await Promise.all(
+            rows.slice(start, start + 8).map(async (row) => {
+                await deleteImage(row.r2_key).catch(() =>
+                    console.warn('[enterprise-assets] R2 delete failed', row.r2_key),
+                );
+                if (row.customer_url)
+                    await deleteCustomerCopy(userId, row.r2_key, row.customer_url).catch(() =>
+                        console.warn('[enterprise-assets] customer OSS delete failed', row.r2_key),
+                    );
+            }),
+        );
+    }
+}
+
+async function lockGroup(tx: Prisma.TransactionClient, userId: string, id: string) {
+    const [group] = await tx.$queryRaw<{ cascade_delete: boolean }[]>`
+        SELECT cascade_delete FROM enterprise_asset_groups
+        WHERE id = ${id} AND user_id = ${userId}::uuid FOR SHARE`;
+    if (!group) throw new AssetError('GroupNotFound', '素材组不存在', 404);
+    return group;
+}
+
+/** 禁止把原有素材移入会级联删除的组，也禁止把该组素材移出。 */
+export async function updateAssetInfo(
+    userId: string,
+    id: string,
+    data: { name?: string; description?: string | null; group_id?: string | null },
+) {
+    const where = { id, user_id: userId };
+    if (data.group_id === undefined) return prisma.enterpriseAsset.updateMany({ where, data });
+    return prisma.$transaction(async (tx) => {
+        const asset = await tx.enterpriseAsset.findFirst({ where, select: { group_id: true } });
+        if (!asset) return { count: 0 };
+        const groups = new Set([asset.group_id, data.group_id]);
+        for (const group of groups) {
+            if (group && (await lockGroup(tx, userId, group)).cascade_delete)
+                throw new AssetError('InvalidParameter', '该素材组的 GroupId 不可修改');
+        }
+        return tx.enterpriseAsset.updateMany({ where: { ...where, group_id: asset.group_id }, data });
+    });
+}
+
+/** 删除策略在建组时固定，后续开关变化不能使旧组变成级联删除。 */
+export async function deleteAssetGroup(userId: string, id: string, allowCascade: boolean) {
+    const files = await prisma.$transaction(async (tx) => {
+        const [group] = await tx.$queryRaw<{ cascade_delete: boolean }[]>`
+            SELECT cascade_delete FROM enterprise_asset_groups
+            WHERE id = ${id} AND user_id = ${userId}::uuid FOR UPDATE`;
+        if (!group) throw new AssetError('GroupNotFound', '素材组不存在', 404);
+        const where = { user_id: userId, group_id: id };
+        let removed: StoredFiles[] = [];
+        if (group.cascade_delete) {
+            if (!allowCascade) throw new AssetError('InvalidParameter', '请使用素材 API 删除此组及组内素材', 409);
+            removed = await tx.$queryRaw<StoredFiles[]>`
+                DELETE FROM enterprise_assets WHERE group_id = ${id} AND user_id = ${userId}::uuid
+                RETURNING r2_key, customer_url`;
+        } else {
+            await tx.enterpriseAsset.updateMany({ where, data: { group_id: null } });
+        }
+        await tx.enterpriseAssetGroup.delete({ where: { id, user_id: userId } });
+        return removed;
+    });
+    if (files.length) void removeAssetFiles(userId, files);
 }
 
 /** 删素材:行 + R2 + 客户 OSS 副本(存储失败不阻断 —— 行删了引用即失效,残字节可后续清)。 */
