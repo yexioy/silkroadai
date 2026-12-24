@@ -68,6 +68,7 @@ describe('/enterprise/docs 火山渠道章节', () => {
         expect(html).toContain('flex');
         expect(html).toContain('25 + 4n');
         expect(html).toContain('X-Request-Id');
+        expect(html).toContain('ResponseMetadata.RequestId');
         expect(html).not.toContain('火山官方参数一律透传');
         // duration:-1 完成后要回显真实秒数(2026-08-26 客户报障)
         expect(html).toContain('模型实际选定的秒数');

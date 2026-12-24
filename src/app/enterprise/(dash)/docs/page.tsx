@@ -623,9 +623,9 @@ curl "${BASE}/api/v3/contents/generations/tasks/$TASK_ID" -H "Authorization: Bea
                     火山模型支持的参数随版本而异。2.6 的 <Code>service_tier</Code> 请省略或填 <Code>default</Code>
                     ，不支持 <Code>flex</Code>。 若传 <Code>frames</Code>，须为 25 至 721 范围内形如{' '}
                     <Code>25 + 4n</Code> 的整数，n 为非负整数。 单项媒体引用请用 <Code>asset://asset-…</Code>
-                    ，空引用、组号与不存在的素材会在提交时被拒绝。 提交校验失败时可用响应中的 <Code>
-                        request_id
-                    </Code> 或 <Code>X-Request-Id</Code> 响应头排查。
+                    ，空引用、组号与不存在的素材会在提交时被拒绝。火山接口提交参数校验失败时，响应体中的{' '}
+                    <Code>RequestId</Code>、<Code>ResponseMetadata.RequestId</Code> 和 <Code>request_id</Code> 与响应头{' '}
+                    <Code>X-Request-Id</Code> 相同。排查时提供其中任意一个即可。
                     <Code>bitrate_mode</Code>、<Code>camera_fixed</Code>、<Code>priority</Code> 和 <Code>tools</Code>{' '}
                     请按具体模型能力使用。
                 </p>
