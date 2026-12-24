@@ -32,7 +32,7 @@ export async function GET(req: NextRequest) {
             bytes: a.bytes,
             created_at: a.created_at.toISOString(),
         })),
-        groups: groups.map((g) => ({ id: g.id, name: g.name })),
+        groups: groups.map((g) => ({ id: g.id, name: g.name, cascade_delete: g.cascade_delete })),
     });
 }
 

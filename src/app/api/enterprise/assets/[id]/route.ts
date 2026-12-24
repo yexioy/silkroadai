@@ -1,8 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server';
 import { z } from 'zod';
-import { prisma } from '@/lib/db';
 import { requireEnterpriseUser } from '@/lib/enterprise/session';
-import { deleteAsset } from '@/lib/enterprise/assets';
+import { AssetError, deleteAsset, updateAssetInfo } from '@/lib/enterprise/assets';
 
 export const runtime = 'nodejs';
 
@@ -29,21 +28,17 @@ export async function PATCH(req: NextRequest, { params }: { params: Promise<{ id
     const parsed = patchSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
 
-    if (parsed.data.group_id) {
-        const g = await prisma.enterpriseAssetGroup.findFirst({
-            where: { id: parsed.data.group_id, user_id: user.id },
-            select: { id: true },
-        });
-        if (!g) return NextResponse.json({ error: 'group_not_found' }, { status: 404 });
+    try {
+        const r = await updateAssetInfo(user.id, id, parsed.data);
+        if (!r.count) return NextResponse.json({ error: 'not_found' }, { status: 404 });
+    } catch (e) {
+        if (e instanceof AssetError)
+            return NextResponse.json(
+                { error: e.status === 404 ? 'group_not_found' : 'invalid_input', detail: e.message },
+                { status: e.status },
+            );
+        throw e;
     }
-    const r = await prisma.enterpriseAsset.updateMany({
-        where: { id, user_id: user.id },
-        data: {
-            ...(parsed.data.name !== undefined ? { name: parsed.data.name } : {}),
-            ...(parsed.data.group_id !== undefined ? { group_id: parsed.data.group_id } : {}),
-        },
-    });
-    if (r.count === 0) return NextResponse.json({ error: 'not_found' }, { status: 404 });
     return NextResponse.json({ ok: true });
 }
 

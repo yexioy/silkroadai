@@ -22,8 +22,17 @@ export async function POST(req: NextRequest) {
     const parsed = createSchema.safeParse(body);
     if (!parsed.success) return NextResponse.json({ error: 'invalid_input' }, { status: 400 });
 
-    const g = await prisma.enterpriseAssetGroup.create({
-        data: { id: newAssetId('group'), user_id: user.id, name: parsed.data.name },
+    const volc = await prisma.enterpriseUpstreamKey.findUnique({
+        where: { user_id_region: { user_id: user.id, region: 'volc' } },
+        select: { deleted_at: true },
     });
-    return NextResponse.json({ id: g.id, name: g.name });
+    const g = await prisma.enterpriseAssetGroup.create({
+        data: {
+            id: newAssetId('group'),
+            user_id: user.id,
+            name: parsed.data.name,
+            cascade_delete: !!volc && !volc.deleted_at,
+        },
+    });
+    return NextResponse.json({ id: g.id, name: g.name, cascade_delete: g.cascade_delete });
 }

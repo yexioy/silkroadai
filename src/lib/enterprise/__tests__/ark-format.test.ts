@@ -17,6 +17,7 @@ describe('normalizeArkModel', () => {
         expect(normalizeArkModel('doubao-seedance-2-5-260628')).toBe('seedance-2-5');
         expect(normalizeArkModel('doubao-seedance-2-6-261215', true)).toBe('doubao-seedance-2.6');
         expect(normalizeArkModel('doubao-seedance-2-6-261215')).toBe('doubao-seedance-2.6');
+        expect(normalizeArkModel('doubao-seedance-2-6')).toBe('doubao-seedance-2.6');
         expect(arkModelEcho('doubao-seedance-2.6')).toBe('doubao-seedance-2-6-261215');
         expect(normalizeArkModel('SEEDANCE-2.5')).toBe('seedance-2-5');
         // 2.5 flash(2026-11-19):带日期后缀的方舟 id / 无后缀 / 点分简写都归一到 seedance-2-5-flash
@@ -106,6 +107,22 @@ describe('arkFailError', () => {
 
 describe('buildArkTaskResponse', () => {
     const createdAt = new Date('2026-07-24T02:00:00Z');
+    it('2.6 查询只采用实际返回的公开模型名，历史结果保留原别名', () => {
+        const task = {
+            taskId: 'cgt-x',
+            internalModel: 'doubao-seedance-2.6',
+            status: 'succeeded' as const,
+            createdAt,
+            resolution: '720p',
+            duration: 5,
+        };
+        expect(buildArkTaskResponse({ ...task, volcMeta: { model: 'doubao-seedance-2-6' } }).model).toBe(
+            'doubao-seedance-2-6',
+        );
+        expect(buildArkTaskResponse({ ...task, volcMeta: { model: 'other' } }).model).toBe(
+            'doubao-seedance-2-6-261215',
+        );
+    });
     it('火山官方形(cn,extended 缺省):只出官方声明字段(draft=false 常驻),不带 upstream_id 等', () => {
         const r = buildArkTaskResponse({
             taskId: 'cgt-1',

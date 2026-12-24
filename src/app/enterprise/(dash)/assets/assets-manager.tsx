@@ -17,6 +17,7 @@ export interface AssetRow {
     created_at: string;
 }
 export interface GroupRow {
+    cascade_delete?: boolean;
     id: string;
     name: string;
 }
@@ -48,6 +49,7 @@ export function AssetsManager({
     const [copiedId, setCopiedId] = useState<string | null>(null);
     const fileRef = useRef<HTMLInputElement>(null);
 
+    const fixedGroups = useMemo(() => new Set(groups.filter((g) => g.cascade_delete).map((g) => g.id)), [groups]);
     const visible = useMemo(
         () => (filterGroup ? assets.filter((a) => a.group_id === filterGroup) : assets),
         [assets, filterGroup],
@@ -88,6 +90,7 @@ export function AssetsManager({
         if (res.ok) {
             const g = (await res.json()) as GroupRow;
             setGroups((gs) => [...gs, g]);
+            if (g.cascade_delete) setFilterGroup(g.id);
         }
     }
 
@@ -99,6 +102,8 @@ export function AssetsManager({
         });
         if (res.ok) {
             setAssets((list) => list.map((a) => (a.id === assetId ? { ...a, group_id: groupId || null } : a)));
+        } else {
+            setError('无法换组，请检查素材及目标组的归属规则。');
         }
     }
 
@@ -149,6 +154,7 @@ export function AssetsManager({
                         {groups.map((g) => (
                             <option key={g.id} value={g.id}>
                                 {g.name}
+                                {g.cascade_delete ? '（固定归组）' : ''}
                             </option>
                         ))}
                     </select>
@@ -159,6 +165,11 @@ export function AssetsManager({
                         + 新建素材组
                     </button>
                 </div>
+                {fixedGroups.has(filterGroup) && (
+                    <p className="mt-2 text-sm text-amber-800">
+                        上传的素材将固定在当前组内。删除这个组会同时删除组内全部素材，无法恢复。
+                    </p>
+                )}
                 {error && <p className="mt-2 text-sm text-red-600">{error}</p>}
                 <p className="mt-2 text-xs text-gray-400">
                     生成时直接引用:把素材 ID(asset-…)填进 images / first_frame / reference_videos 等字段;素材组
@@ -220,13 +231,14 @@ export function AssetsManager({
                                         <td className="py-2 pr-3 text-gray-600">{fmtBytes(a.bytes)}</td>
                                         <td className="py-2 pr-3">
                                             <select
+                                                disabled={fixedGroups.has(a.group_id ?? '')}
                                                 value={a.group_id ?? ''}
                                                 onChange={(e) => onAssign(a.id, e.target.value)}
                                                 className="rounded border border-gray-200 px-1 py-0.5 text-xs"
                                             >
                                                 <option value="">未分组</option>
                                                 {groups.map((g) => (
-                                                    <option key={g.id} value={g.id}>
+                                                    <option key={g.id} value={g.id} disabled={!!g.cascade_delete}>
                                                         {g.name}
                                                     </option>
                                                 ))}

@@ -34,7 +34,7 @@ export default async function EnterpriseAssetsPage() {
                 bytes: a.bytes,
                 created_at: a.created_at.toISOString(),
             }))}
-            initialGroups={groups.map((g) => ({ id: g.id, name: g.name }))}
+            initialGroups={groups.map((g) => ({ id: g.id, name: g.name, cascade_delete: g.cascade_delete }))}
         />
     );
 }

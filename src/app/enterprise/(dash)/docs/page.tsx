@@ -567,7 +567,9 @@ print(j.get("video_url"), j.get("usage"))`}</Pre>
                     </table>
                 </div>
                 <p className="text-gray-600">
-                    <b>Seedance 2.6</b> 默认输出 720p。省略 <Code>duration</Code> 时使用智能时长
+                    <b>Seedance 2.6</b> 可使用 <Code>doubao-seedance-2-6</Code> 或{' '}
+                    <Code>doubao-seedance-2-6-261215</Code>， 查询时请兼容这两个模型名。默认输出 720p。省略{' '}
+                    <Code>duration</Code> 时使用智能时长
                     <Code>-1</Code>，提交时按 30 秒预估余额，完成后按实际用量结算。指定时长请填 4 到 30 的整数。 不支持
                     480p、样片模式和用样片生成正片。4k 输出采用 10 位 H.265 编码，播放设备需支持该格式。2.6 Flash
                     暂未开放。
@@ -618,9 +620,14 @@ curl "${BASE}/api/v3/contents/generations/tasks/$TASK_ID" -H "Authorization: Bea
                     20MB。也可继续用公网 URL 或素材库 <Code>asset://</Code> 引用。
                 </p>
                 <p className="text-gray-600">
-                    <b>火山官方参数一律透传</b> —— <Code>bitrate_mode</Code> / <Code>camera_fixed</Code> /{' '}
-                    <Code>service_tier</Code> / <Code>priority</Code> / <Code>tools</Code>{' '}
-                    等按火山文档传即可,能不能用由火山判。
+                    火山模型支持的参数随版本而异。2.6 的 <Code>service_tier</Code> 请省略或填 <Code>default</Code>
+                    ，不支持 <Code>flex</Code>。 若传 <Code>frames</Code>，须为 25 至 721 范围内形如{' '}
+                    <Code>25 + 4n</Code> 的整数，n 为非负整数。 单项媒体引用请用 <Code>asset://asset-…</Code>
+                    ，空引用、组号与不存在的素材会在提交时被拒绝。 提交校验失败时可用响应中的 <Code>
+                        request_id
+                    </Code> 或 <Code>X-Request-Id</Code> 响应头排查。
+                    <Code>bitrate_mode</Code>、<Code>camera_fixed</Code>、<Code>priority</Code> 和 <Code>tools</Code>{' '}
+                    请按具体模型能力使用。
                 </p>
                 <p className="text-gray-600">
                     <b>

@@ -2,10 +2,13 @@ import { NextRequest, NextResponse } from 'next/server';
 import { randomBytes } from 'node:crypto';
 import { z } from 'zod';
 import { prisma } from '@/lib/db';
+import { assetPage, paginationFields } from '@/lib/enterprise/asset-pagination';
 import { resolveEnterpriseAuth } from '@/lib/enterprise/keys';
 import {
     AssetError,
     deleteAsset,
+    deleteAssetGroup,
+    updateAssetInfo,
     fetchAssetFromUrl,
     newAssetId,
     storeAsset,
@@ -42,6 +45,38 @@ export const runtime = 'nodejs';
  * sk-ent 鉴权 —— 非企业 key 一律 401。middleware 企业白名单已放行 `/api`。
  */
 const VERSION = '2024-01-01';
+
+// 拒绝已知字段的错拼，避免校验时静默丢弃 group_id 而写入未分组素材。
+const fieldNames = [
+    'Id',
+    'Name',
+    'Description',
+    'URL',
+    'GroupId',
+    'GroupType',
+    'AssetType',
+    'ProjectName',
+    'Filter',
+    'GroupIds',
+    'Statuses',
+    'PageNumber',
+    'PageSize',
+    'NextToken',
+    'MaxResults',
+    'BytedToken',
+    'CallbackURL',
+];
+const canonicalFields = new Map(fieldNames.map((field) => [field.toLowerCase(), field]));
+function misnamedField(input: object, prefix = ''): string | undefined {
+    for (const [name, value] of Object.entries(input)) {
+        const expected = canonicalFields.get(name.replaceAll('_', '').toLowerCase());
+        if (expected && expected !== name) return '字段名大小写错误，请使用 ' + prefix + expected;
+        if (!prefix && name === 'Filter' && value && typeof value === 'object') {
+            const nested = misnamedField(value, 'Filter.');
+            if (nested) return nested;
+        }
+    }
+}
 
 function pad(n: number): string {
     return String(n).padStart(2, '0');
@@ -124,8 +159,7 @@ const listAssetsSchema = z.object({
             GroupIds: z.array(z.string().trim().max(60)).max(50).optional(),
         })
         .optional(),
-    PageNumber: z.number().int().min(1).default(1),
-    PageSize: z.number().int().min(1).max(100).default(20),
+    ...paginationFields,
 });
 const createGroupSchema = z.object({
     Name: z.string().trim().min(1).max(64),
@@ -149,8 +183,7 @@ const listGroupsSchema = z.object({
             GroupIds: z.array(z.string().trim().max(60)).max(50).optional(),
         })
         .optional(),
-    PageNumber: z.number().int().min(1).default(1),
-    PageSize: z.number().int().min(1).max(100).default(20),
+    ...paginationFields,
 });
 
 function assetResult(a: {
@@ -185,6 +218,7 @@ function groupResult(g: {
     name: string;
     description: string | null;
     group_type: string;
+    cascade_delete: boolean;
     created_at: Date;
 }) {
     return {
@@ -192,6 +226,7 @@ function groupResult(g: {
         Name: g.name,
         Description: g.description ?? undefined,
         GroupType: g.group_type,
+        CascadeDelete: g.cascade_delete,
         CreatedAt: g.created_at.toISOString(),
     };
 }
@@ -230,6 +265,21 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
     const userId = auth.customer.userId;
     ctx.userId = userId;
     ctx.keyId = auth.customer.keyId;
+    const isRealPersonAction = action === 'CreateVisualValidateSession' || action === 'GetVisualValidateResult';
+    ctx.format = isRealPersonAction ? 'kuaizi' : 'platform';
+
+    let body: unknown = {};
+    if (raw.trim()) {
+        try {
+            body = JSON.parse(raw);
+        } catch {
+            return fail(action, 400, 'InvalidParameter', '请求体必须是 JSON');
+        }
+    }
+    if (!body || typeof body !== 'object' || Array.isArray(body))
+        return fail(action, 400, 'InvalidParameter', '请求体必须是 JSON 对象');
+    const mismatch = misnamedField(body);
+    if (mismatch) return fail(action, 400, 'InvalidParameter', mismatch);
 
     // 「火山」渠道客户?= 已开通 volc(有 volc 上游 key 行)。AK/SK 是账号级(非按 region),
     // 故按"客户是否开通 volc"判定。真人认证是 volc 专属服务;素材库四渠道统一走平台库(2026-09-22 起
@@ -237,11 +287,11 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
     // 客户 volc 行 + 自己的筷子 key:真人认证仍走筷子 provider(代码保留,入口下架),故仍按 kz- 前缀识别。
     const volcRow = await prisma.enterpriseUpstreamKey.findUnique({
         where: { user_id_region: { user_id: userId, region: 'volc' } },
-        select: { id: true, upstream_key_enc: true },
+        select: { upstream_key_enc: true, deleted_at: true },
     });
-    const isVolc = !!volcRow;
+    const isVolc = !!volcRow && !volcRow.deleted_at;
     let custKuaiziKey: string | undefined;
-    if (volcRow) {
+    if (isVolc && isRealPersonAction) {
         try {
             const k = decryptUpstreamKey(volcRow.upstream_key_enc);
             if (k.startsWith('kz-')) custKuaiziKey = k;
@@ -250,7 +300,6 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
         }
     }
 
-    const isRealPersonAction = action === 'CreateVisualValidateSession' || action === 'GetVisualValidateResult';
     // 真人活体认证【下架】(2026-09-22,operator 拍板):与筷子合作终止,活体链路的上游没了;新上游
     // service-inference.ai 无活体通道(含真人人脸的素材直接被拒)。接口与 real-person.ts 实现整体保留,
     // 待未来接到新 provider 后置 ENTERPRISE_REALPERSON_ENABLED=1 恢复,不必改代码。
@@ -262,14 +311,6 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
         return fail(action, 403, 'ChannelNotEnabled', '真人认证为「火山」渠道专属服务,请先开通火山渠道');
     }
 
-    let body: unknown = {};
-    if (raw.trim()) {
-        try {
-            body = JSON.parse(raw);
-        } catch {
-            return fail(action, 400, 'InvalidParameter', '请求体必须是 JSON');
-        }
-    }
     // 素材/组 id 单列落库(检索 q 命中);创建类 Action 在成功后回填新建 id。
     {
         const rid = (body as { Id?: unknown })?.Id;
@@ -282,7 +323,6 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
     // 2026-08-17 ~ 2026-09-22 期间 volc 客户曾分流到筷子私域素材库(kuaizi-assets.ts,已删):
     // 合作终止 + 新上游无素材管理接口 → volc 回归平台库,生成时 asset:// 由 proxy 解析成 R2 直链发上游。
     // 真人认证走 provider(筷子,已下架见上),其余平台 R2 托管库
-    ctx.format = isRealPersonAction ? 'kuaizi' : 'platform';
     try {
         switch (action) {
             case 'CreateAsset': {
@@ -326,21 +366,14 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
             case 'UpdateAsset': {
                 const p = updateAssetSchema.safeParse(body);
                 if (!p.success) return zodFail(action, p.error);
+                // 不部分应用同时包含不可变字段的修改。
+                if (isVolc && ('URL' in body || 'AssetType' in body))
+                    return fail(action, 400, 'InvalidParameter', 'URL 和 AssetType 不可修改');
                 const { Id, Name, Description, GroupId } = p.data;
-                if (GroupId) {
-                    const g = await prisma.enterpriseAssetGroup.findFirst({
-                        where: { id: GroupId, user_id: userId },
-                        select: { id: true },
-                    });
-                    if (!g) return fail(action, 404, 'GroupNotFound', `素材组不存在: ${GroupId}`);
-                }
-                const r = await prisma.enterpriseAsset.updateMany({
-                    where: { id: Id, user_id: userId },
-                    data: {
-                        ...(Name !== undefined ? { name: Name } : {}),
-                        ...(Description !== undefined ? { description: Description } : {}),
-                        ...(GroupId !== undefined ? { group_id: GroupId } : {}),
-                    },
+                const r = await updateAssetInfo(userId, Id, {
+                    ...(Name !== undefined ? { name: Name } : {}),
+                    ...(Description !== undefined ? { description: Description } : {}),
+                    ...(GroupId !== undefined ? { group_id: GroupId } : {}),
                 });
                 if (r.count === 0) return fail(action, 404, 'AssetNotFound', `素材不存在: ${Id}`);
                 // 火山官方 UpdateAsset Result 返 {Id}(客户脚本据此确认更新对象,#300 同步)
@@ -356,23 +389,21 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
             case 'ListAssets': {
                 const p = listAssetsSchema.safeParse(body);
                 if (!p.success) return zodFail(action, p.error);
+                const page = assetPage(action, userId, p.data, isVolc);
+                if (isVolc && !p.data.Filter?.GroupType)
+                    return fail(action, 400, 'MissingParameter', 'Filter.GroupType 必填');
                 // 平台素材上传即 Active,无 Processing/Failed。Statuses 显式指定且不含
                 // Active → 必然空集,直接短路返回(对齐官方筛选语义,不误返 Active 素材)。
                 const statuses = p.data.Filter?.Statuses;
                 if (statuses && statuses.length && !statuses.includes('Active')) {
-                    return ok(action, {
-                        Items: [],
-                        Total: 0,
-                        PageNumber: p.data.PageNumber,
-                        PageSize: p.data.PageSize,
-                    });
+                    return ok(action, page.result([], 0, assetResult));
                 }
                 // 组过滤优先级:顶层 GroupId > Filter.GroupIds(数组)> GroupType 语义。
                 const groupIds = p.data.Filter?.GroupIds?.filter(Boolean) ?? [];
                 const explicitGroup = Boolean(p.data.GroupId) || groupIds.length > 0;
                 // GroupType 过滤(官方语义,显式指定组时以组为准跳过):LivenessFace →
                 // 仅真人组内;AIGC/缺省 → 排除真人组(含未分组)。
-                const at = p.data.GroupType ?? p.data.Filter?.GroupType ?? 'AIGC';
+                const at = p.data.Filter?.GroupType ?? p.data.GroupType ?? 'AIGC';
                 let typeCond: Record<string, unknown> = {};
                 if (!explicitGroup) {
                     const liveness = await prisma.enterpriseAssetGroup.findMany({
@@ -400,20 +431,13 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
                     ...(name ? { name: { contains: name, mode: 'insensitive' as const } } : {}),
                 };
                 const [total, items] = await Promise.all([
-                    prisma.enterpriseAsset.count({ where }),
+                    page.useCursor ? 0 : prisma.enterpriseAsset.count({ where }),
                     prisma.enterpriseAsset.findMany({
-                        where,
-                        orderBy: { created_at: 'desc' },
-                        skip: (p.data.PageNumber - 1) * p.data.PageSize,
-                        take: p.data.PageSize,
+                        where: { ...where, ...page.after },
+                        ...page.query,
                     }),
                 ]);
-                return ok(action, {
-                    Items: items.map(assetResult),
-                    Total: total,
-                    PageNumber: p.data.PageNumber,
-                    PageSize: p.data.PageSize,
-                });
+                return ok(action, page.result(items, total, assetResult));
             }
             case 'CreateAssetGroup': {
                 const p = createGroupSchema.safeParse(body);
@@ -425,6 +449,7 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
                         name: p.data.Name,
                         description: p.data.Description ?? null,
                         group_type: p.data.GroupType,
+                        cascade_delete: isVolc,
                     },
                 });
                 ctx.resourceId = g.id;
@@ -435,7 +460,7 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
                 if (!p.success) return zodFail(action, p.error);
                 const g = await prisma.enterpriseAssetGroup.findFirst({ where: { id: p.data.Id, user_id: userId } });
                 if (!g) return fail(action, 404, 'GroupNotFound', `素材组不存在: ${p.data.Id}`);
-                const count = await prisma.enterpriseAsset.count({ where: { group_id: g.id } });
+                const count = await prisma.enterpriseAsset.count({ where: { user_id: userId, group_id: g.id } });
                 return ok(action, { ...groupResult(g), AssetCount: count });
             }
             case 'UpdateAssetGroup': {
@@ -455,23 +480,17 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
             case 'DeleteAssetGroup': {
                 const p = idSchema.safeParse(body);
                 if (!p.success) return zodFail(action, p.error);
-                const g = await prisma.enterpriseAssetGroup.findFirst({
-                    where: { id: p.data.Id, user_id: userId },
-                    select: { id: true },
-                });
-                if (!g) return fail(action, 404, 'GroupNotFound', `素材组不存在: ${p.data.Id}`);
-                // 删组只解除成员引用,不删素材(对标网关「同步清理归属记录」语义的安全版)
-                await prisma.$transaction([
-                    prisma.enterpriseAsset.updateMany({ where: { group_id: g.id }, data: { group_id: null } }),
-                    prisma.enterpriseAssetGroup.delete({ where: { id: g.id } }),
-                ]);
+                await deleteAssetGroup(userId, p.data.Id, true);
                 return ok(action, {});
             }
             case 'ListAssetGroups': {
                 const p = listGroupsSchema.safeParse(body);
                 if (!p.success) return zodFail(action, p.error);
+                const page = assetPage(action, userId, p.data, isVolc);
+                if (isVolc && !p.data.Filter?.GroupType)
+                    return fail(action, 400, 'MissingParameter', 'Filter.GroupType 必填');
                 // 官方语义:缺省列 AIGC;真人组须显式 GroupType=LivenessFace
-                const gt = p.data.GroupType ?? p.data.Filter?.GroupType ?? 'AIGC';
+                const gt = p.data.Filter?.GroupType ?? p.data.GroupType ?? 'AIGC';
                 const gName = p.data.Filter?.Name;
                 const gGroupIds = p.data.Filter?.GroupIds?.filter(Boolean) ?? [];
                 const gWhere = {
@@ -483,20 +502,13 @@ async function handleAssetAction(req: NextRequest, ctx: RequestLogCtx): Promise<
                     ...(gName ? { name: { contains: gName, mode: 'insensitive' as const } } : {}),
                 };
                 const [total, items] = await Promise.all([
-                    prisma.enterpriseAssetGroup.count({ where: gWhere }),
+                    page.useCursor ? 0 : prisma.enterpriseAssetGroup.count({ where: gWhere }),
                     prisma.enterpriseAssetGroup.findMany({
-                        where: gWhere,
-                        orderBy: { created_at: 'desc' },
-                        skip: (p.data.PageNumber - 1) * p.data.PageSize,
-                        take: p.data.PageSize,
+                        where: { ...gWhere, ...page.after },
+                        ...page.query,
                     }),
                 ]);
-                return ok(action, {
-                    Items: items.map(groupResult),
-                    Total: total,
-                    PageNumber: p.data.PageNumber,
-                    PageSize: p.data.PageSize,
-                });
+                return ok(action, page.result(items, total, groupResult));
             }
             // ── 真人视觉认证(「火山」渠道,翻译到新 provider REST;不计费)──────────
             case 'CreateVisualValidateSession': {

@@ -190,6 +190,7 @@ describe('火山 2.6 统一视频接口', () => {
             id,
             task_id: id,
             status: 'completed',
+            model: 'doubao-seedance-2-6',
             duration: 4,
             framespersecond: 24,
             video_url: 'https://example.org/result.mp4',

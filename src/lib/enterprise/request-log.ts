@@ -35,6 +35,7 @@ const MAX_INLINE_STRING = 2048; // 入参里超过这个长度的字符串按媒
 const MAX_ERROR_MESSAGE = 500;
 
 export interface RequestLogCtx {
+    logId?: string;
     kind: 'submit' | 'poll' | 'reconcile' | 'asset_action' | 'callback' | 'delete';
     format?: 'v1' | 'ark' | 'platform' | 'kuaizi';
     startedAt: number;
@@ -181,6 +182,7 @@ export function buildReqlogWhere(f: ReqlogFilters): Record<string, unknown> {
         const q = f.q.trim().slice(0, 128);
         if (q) {
             where.OR = [
+                ...(/^[a-f0-9]{8}-(?:[a-f0-9]{4}-){3}[a-f0-9]{12}$/i.test(q) ? [{ id: q }] : []),
                 { task_id: { contains: q } },
                 { client_request_id: { contains: q } },
                 { vendor_task_id: { contains: q } },
@@ -224,6 +226,7 @@ export function writeRequestLog(ctx: RequestLogCtx, res?: { status: number; clon
             }
             await prisma.enterpriseRequestLog.create({
                 data: {
+                    ...(ctx.logId ? { id: ctx.logId } : {}),
                     kind: ctx.kind,
                     format: ctx.format ?? null,
                     user_id: ctx.userId ?? null,
