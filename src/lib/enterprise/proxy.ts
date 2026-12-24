@@ -279,14 +279,14 @@ export function isEnterpriseFlavor(): boolean {
     return process.env.PORTAL_FLAVOR === 'seedance-enterprise';
 }
 
-const localErrorIds = new WeakMap<NextResponse, string>();
+const localErrors = new WeakMap<
+    NextResponse,
+    { request_id: string; error: { code: string; message: string; type: string } }
+>();
 const errJson = (status: number, code: string, message: string) => {
-    const requestId = randomUUID();
-    const response = NextResponse.json(
-        { request_id: requestId, error: { code, message, type: 'invalid_request_error' } },
-        { status, headers: { 'X-Request-Id': requestId } },
-    );
-    localErrorIds.set(response, requestId);
+    const body = { request_id: randomUUID(), error: { code, message, type: 'invalid_request_error' } };
+    const response = NextResponse.json(body, { status, headers: { 'X-Request-Id': body.request_id } });
+    localErrors.set(response, body);
     return response;
 };
 
@@ -375,7 +375,7 @@ async function handleDeleteTask(req: NextRequest, taskId: string): Promise<NextR
     const ctx = newRequestLogCtx('delete', 'ark', req);
     ctx.taskId = taskId;
     const res = await handleDeleteTaskInner(req, taskId, ctx);
-    ctx.logId = localErrorIds.get(res);
+    ctx.logId = localErrors.get(res)?.request_id;
     writeRequestLog(ctx, res);
     return res;
 }
@@ -698,8 +698,22 @@ async function handleSubmit(req: NextRequest, format: ClientFormat = 'v1'): Prom
     // 请求日志(2026-09-03):submit 全量落库(含被拒的)。wrapper 形 —— inner 沿途填 ctx,
     // 这里统一写行(fire-and-forget,绝不影响客户响应)。
     const ctx = newRequestLogCtx('submit', format, req);
-    const res = await handleSubmitInner(req, format, ctx);
-    ctx.logId = localErrorIds.get(res);
+    let res = await handleSubmitInner(req, format, ctx);
+    const local = localErrors.get(res);
+    ctx.logId = local?.request_id;
+    // 火山客户端也从 RequestId 或 ResponseMetadata 读取请求号。只扩展本地拒绝的提交，
+    // 让两种错误格式、响应头与后台日志使用同一编号，保留原有 error 字段。
+    if (format === 'ark' && local && res.status >= 400 && res.status < 500) {
+        const { request_id: RequestId, error } = local;
+        res = NextResponse.json(
+            {
+                ...local,
+                RequestId,
+                ResponseMetadata: { RequestId, Error: { Code: error.code, Message: error.message } },
+            },
+            { status: res.status, headers: res.headers },
+        );
+    }
     writeRequestLog(ctx, res);
     return res;
 }
@@ -1116,7 +1130,7 @@ async function handlePoll(req: NextRequest, taskId: string, format: ClientFormat
     const ctx = newRequestLogCtx('poll', format, req);
     ctx.taskId = taskId;
     const res = await handlePollInner(req, taskId, format, ctx);
-    ctx.logId = localErrorIds.get(res);
+    ctx.logId = localErrors.get(res)?.request_id;
     if (shouldLogPoll(ctx, res.status)) writeRequestLog(ctx, res);
     return res;
 }

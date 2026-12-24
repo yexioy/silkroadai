@@ -132,8 +132,14 @@ describe('企业火山 Seedance 2.6', () => {
         expect(json.error.code).toBeTruthy();
         expect(json.error.message).toBeTruthy();
         expect(json.request_id).toBeTruthy();
+        expect(json.RequestId).toBe(json.request_id);
+        expect(json.ResponseMetadata).toEqual({
+            RequestId: json.request_id,
+            Error: { Code: json.error.code, Message: json.error.message },
+        });
         expect(response.headers.get('x-request-id')).toBe(json.request_id);
         expect(json).not.toHaveProperty('id');
+        expect(json).not.toHaveProperty('task_id');
         expect(submitVolcVideo).not.toHaveBeenCalled();
         expect(db.seedanceVideoTask.create).not.toHaveBeenCalled();
         expect(estimateEnterpriseCostCny).not.toHaveBeenCalled();
@@ -144,10 +150,44 @@ describe('企业火山 Seedance 2.6', () => {
         );
     });
 
+    it('空素材引用重复提交时，每个请求单独生成可追踪的 RequestId', async () => {
+        callerHasVolc.mockResolvedValueOnce(true).mockResolvedValueOnce(true);
+        const input = {
+            duration: 5,
+            ratio: '16:9',
+            content: [...content, { ...image, image_url: { url: 'asset://' } }],
+        };
+        const responses = await Promise.all([submit(input), submit(input)]);
+        const ids = await Promise.all(
+            responses.map(async (response) => {
+                expect(response.status).toBe(400);
+                const body = await response.json();
+                expect(body.error.code).toBe('invalid_request');
+                expect(body.RequestId).toBeTruthy();
+                expect(body.ResponseMetadata.RequestId).toBe(body.RequestId);
+                expect(response.headers.get('x-request-id')).toBe(body.RequestId);
+                return body.RequestId;
+            }),
+        );
+        expect(new Set(ids).size).toBe(2);
+        expect(submitVolcVideo).not.toHaveBeenCalled();
+        expect(db.seedanceVideoTask.create).not.toHaveBeenCalled();
+    });
+
+    it('v1 校验错误保留原有响应格式', async () => {
+        const r = await handleEnterpriseV1(req('POST', '/v1/video/generations', {}), '/video/generations');
+        expect(r.status).toBe(400);
+        const body = await r.json();
+        expect(body.request_id).toBeTruthy();
+        expect(body).not.toHaveProperty('RequestId');
+        expect(body).not.toHaveProperty('ResponseMetadata');
+    });
+
     it('2.6 短名、合法帧数与默认服务档位正常提交', async () => {
         callerHasVolc.mockResolvedValueOnce(true);
         const res = await submit({ model: 'doubao-seedance-2-6', frames: 121, service_tier: 'default' });
         expect(res.status).toBe(200);
+        expect(await res.json()).toEqual({ id: 'cgt-26', upstream_id: 'cgt-26' });
         expect(submitVolcVideo).toHaveBeenCalledWith(
             expect.objectContaining({ frames: 121 }),
             expect.objectContaining({ clientModel: 'doubao-seedance-2.6' }),
