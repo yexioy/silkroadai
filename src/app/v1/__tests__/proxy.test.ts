@@ -86,9 +86,11 @@ const mockListChannelGroups = vi.fn(
     ],
 );
 const mockIsNativeStreamKey = vi.fn<(auth: string | null) => Promise<boolean>>(async () => false);
+const mockResolveKeyGroup = vi.fn<(auth: string | null) => Promise<string | null>>(async () => null);
 vi.mock('@/lib/image/native-stream', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/lib/image/native-stream')>()),
     isNativeStreamKey: (auth: string | null) => mockIsNativeStreamKey(auth),
+    resolveKeyGroup: (auth: string | null) => mockResolveKeyGroup(auth),
 }));
 vi.mock('@/lib/channel-group', () => ({
     listEnabledChannelGroups: (...a: unknown[]) => mockListChannelGroups(...a),
@@ -5202,6 +5204,100 @@ describe('/v1 proxy — gpt-image 官方契约对齐(variations 拦 / 流参数�
         });
     }
     const PX = 'data:image/png;base64,' + Buffer.from([0x89, 0x50, 0x4e, 0x47]).toString('base64');
+
+    describe('官 K 多图编辑', () => {
+        const group = 'oai高价官k渠道';
+        const headers = { authorization: 'Bearer sk-image-test' };
+        const model = 'gpt-image-2.6-sunburst';
+
+        it('三张 URL 只提交一次，实际 multipart 按原顺序写 image[]，蒙版单独保留', async () => {
+            mockResolveKeyGroup.mockResolvedValueOnce(group);
+            const images = ['a', 'b', 'c'].map((id) => ({ image_url: `https://example.com/${id}.png` }));
+            for (const ref of images)
+                mockFetch.mockResolvedValueOnce(
+                    new Response(ref.image_url, { headers: { 'content-type': 'image/png' } }),
+                );
+            mockFetch.mockResolvedValueOnce(okImageResp());
+            const res = await POST(
+                makeReq('/images/edits', { headers, body: { model, prompt: 'mix', images, mask: { image_url: PX } } }),
+                ctx('images', 'edits'),
+            );
+            expect(res.status).toBe(200);
+            expect(mockResolveKeyGroup).toHaveBeenCalledWith(headers.authorization);
+            expect(mockFetch).toHaveBeenCalledTimes(4);
+            const [url, init] = mockFetch.mock.calls[3] as [string, RequestInit];
+            expect(url).toBe(`${NEWAPI_BASE}/v1/images/edits`);
+            const wire = new Request(url, init);
+            expect(wire.headers.get('content-type')).toMatch(/^multipart\/form-data; boundary=/);
+            const form = await wire.formData();
+            expect(form.has('image')).toBe(false);
+            expect(await Promise.all(form.getAll('image[]').map((v) => (v as File).text()))).toEqual(
+                images.map((i) => i.image_url),
+            );
+            expect(form.getAll('mask')).toHaveLength(1);
+            expect(form.get('prompt')).toBe('mix');
+        });
+
+        it.each(['image', 'image_url'])('Flare 的 JSON %s 数组也用 image[]', async (key) => {
+            mockResolveKeyGroup.mockResolvedValueOnce(group);
+            mockFetch.mockResolvedValueOnce(okImageResp());
+            const body = { model: 'gpt-image-2.6-flare', prompt: 'mix', [key]: [PX, PX] };
+            await POST(makeReq('/images/generations', { headers, body }), ctx('images', 'generations'));
+            const form = mockFetch.mock.calls[0][1].body as FormData;
+            expect(form.getAll('image[]')).toHaveLength(2);
+            expect(form.has('image')).toBe(false);
+        });
+
+        it('multipart 混用裸字段和数组时保留文件名、顺序、类型及其他部件', async () => {
+            mockResolveKeyGroup.mockResolvedValueOnce(group);
+            mockFetch.mockResolvedValueOnce(okImageResp());
+            const f = new FormData();
+            f.append('model', model);
+            f.append('image', imageFile([1], 'a.png'));
+            f.append('prompt', 'mix');
+            f.append('image[]', imageFile([2], 'b.jpg', 'image/jpeg'));
+            f.append('image', imageFile([3], 'c.png'));
+            const req = makeMultipartReq(f);
+            req.headers.set('authorization', headers.authorization);
+            await POST(req, ctx('images', 'edits'));
+            const sent = mockFetch.mock.calls[0][1].body as FormData;
+            expect([...sent.keys()]).toEqual(['model', 'image[]', 'prompt', 'image[]', 'image[]']);
+            const files = sent.getAll('image[]') as File[];
+            expect(files.map((f) => f.name)).toEqual(['a.png', 'b.jpg', 'c.png']);
+            expect(files[1].type).toBe('image/jpeg');
+        });
+
+        it('chat 多图转 edits 使用相同的字段约定', async () => {
+            mockResolveKeyGroup.mockResolvedValueOnce(group);
+            mockFetch.mockResolvedValueOnce(okImageResp());
+            const content = [PX, PX].map((url) => ({ type: 'image_url', image_url: { url } }));
+            const body = { model: 'gpt-image-2', messages: [{ role: 'user', content }] };
+            await POST(makeReq('/chat/completions', { headers, body }), ctx('chat', 'completions'));
+            expect(mockFetch.mock.calls[0][1].body.getAll('image[]')).toHaveLength(2);
+        });
+
+        it.each(['oai image 2', 'OAI image 大客户专属', null])(
+            '其他或无法确定的分组 %s 保留原字段，不重试',
+            async (other) => {
+                mockResolveKeyGroup.mockResolvedValueOnce(other);
+                mockFetch.mockResolvedValueOnce(okImageResp());
+                const body = { model, prompt: 'mix', image: [PX, PX] };
+                await POST(makeReq('/images/edits', { headers, body }), ctx('images', 'edits'));
+                expect(mockFetch).toHaveBeenCalledTimes(1);
+                const form = mockFetch.mock.calls[0][1].body as FormData;
+                expect(form.getAll('image')).toHaveLength(2);
+                expect(form.has('image[]')).toBe(false);
+            },
+        );
+
+        it('单图加 mask 不查分组、不变更字段名', async () => {
+            mockFetch.mockResolvedValueOnce(okImageResp());
+            const body = { model, prompt: 'edit', image: PX, mask: PX };
+            await POST(makeReq('/images/edits', { headers, body }), ctx('images', 'edits'));
+            expect(mockResolveKeyGroup).not.toHaveBeenCalled();
+            expect(mockFetch.mock.calls[0][1].body.getAll('image')).toHaveLength(1);
+        });
+    });
 
     it('POST /images/variations → 400 unsupported_endpoint,不打上游', async () => {
         const res = await POST(

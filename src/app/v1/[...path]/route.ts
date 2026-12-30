@@ -65,6 +65,7 @@ import {
     collapseImageSse,
     createNativePartialSink,
     isNativeStreamKey,
+    resolveKeyGroup,
     type NativePartialSink,
 } from '@/lib/image/native-stream';
 import { newGenerationId } from '@/lib/image/generation-id';
@@ -1385,7 +1386,7 @@ async function extractJsonInputImages(
  *  历史上只认 `image`,后来加了 `image[]`/`image[N]`(#192→#198,客户各种 SDK 的多图约定各不相同,
  *  漏一个就把参考图当文生图重画、客户报「不识图」)。字段名黑名单永远追不完,直接收所有文件部件:
  *  images 接口里带文件 = 必然是要改图(edits),不存在「传了文件却当文生图忽略」的合法场景。
- *  gpt-image 分支照常把整个 form 原样转发给 /images/edits(字段名不变,上游自己认 image/mask 等)。 */
+ *  这里只判断是否有参考图。官 K 多图的字段名在发往 /images/edits 前统一处理。 */
 function formImageFiles(form: FormData): File[] {
     const files: File[] = [];
     for (const [k, v] of form.entries()) {
@@ -1431,6 +1432,23 @@ async function seedreamFormToJson(form: FormData): Promise<JsonRecord> {
     return body;
 }
 
+/** 官 K 直连不接受重复的 image。JSON、chat 和 multipart 共用此出口。
+ *  只对需要修正的多图请求查分组，不依赖原生流式开关。按原顺序转存 File 引用，保留 mask 和其他字段。 */
+async function forwardGptImageEdits(req: NextRequest, form: FormData, search: string): Promise<Response> {
+    const bare = form.getAll('image').filter((v) => v instanceof File).length;
+    if (bare > 0 && (bare > 1 || form.getAll('image[]').some((v) => v instanceof File))) {
+        const group = await resolveKeyGroup(req.headers.get('authorization'));
+        if (group === 'oai高价官k渠道') {
+            const normalized = new FormData();
+            for (const [key, value] of form) {
+                normalized.append(key === 'image' && value instanceof File ? 'image[]' : key, value);
+            }
+            return fetchUpstreamMultipart(req, normalized, '/images/edits', search);
+        }
+    }
+    return fetchUpstreamMultipart(req, form, '/images/edits', search);
+}
+
 /** gpt-image 统一分流:按【有无输入图】把请求路由到上游 /images/edits(有图,multipart)或
  *  /images/generations(无图,JSON),与客户调用的 path 无关 —— 文生图 / 图生图可发同一路径,
  *  代理据输入图分流,并按需在 JSON↔multipart 间转换(保留 n / quality / output_format 等透传字段)。
@@ -1459,7 +1477,7 @@ async function gptImageUpstream(
             }
             // auto 一律交给适配器按官方语义定尺寸并计费(2.0 第 4 批 #477;2.5 官方实测后 2026-09-19 同样下沉:
             // generations 缺省 1254²、edits 跟输入图)。代理层不再改写 size。
-            return fetchUpstreamMultipart(req, form, '/images/edits', search);
+            return forwardGptImageEdits(req, form, search);
         }
         // 无图 → 文生图 generations(上游要 JSON):把 form 文本字段搬进 JSON
         const j: JsonRecord = {};
@@ -1517,7 +1535,7 @@ async function gptImageUpstream(
         if (dimErr) throw new MaskImageError(dimErr);
         f.append('mask', new Blob([maskBuf], { type: mask.mimeType || 'image/png' }), 'mask.png');
     }
-    return fetchUpstreamMultipart(req, f, '/images/edits', search);
+    return forwardGptImageEdits(req, f, search);
 }
 
 /** 输入图尺寸 → 最近的合法 gpt-image 像素 size(从 GPT_IMAGE_ASPECT_SIZE 表按宽高比挑最近的)。 */
